@@ -1,0 +1,7 @@
+node_modules
+dist
+tools/.cache
+server/.venv
+__pycache__
+.pytest_cache
+.ruff_cache

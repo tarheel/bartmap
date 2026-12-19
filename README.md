@@ -1,0 +1,58 @@
+# Bay Trains
+
+BART trains moving around the Bay in (nearly) real time, on a map or a diagram. Tap the toggle and the map bends itself into the diagram and back; tap a train to see where it's going, and Follow to ride along with it. Colors follow the time of day, with headlights at night.
+
+It's a fun thing to watch, not a trip planner. BART publishes no train positions, so every position is an estimate from its real-time arrival predictions.
+
+## Run it locally
+
+Needs Node 22+, Python 3.13 and [uv](https://docs.astral.sh/uv/).
+
+```sh
+npm install
+(cd server && uv sync && uv run python -m bartmap.app)   # the proxy, at http://localhost:8080/api/trains
+npm run dev                                                # the page, at http://localhost:5173 (sends /api to the proxy)
+npm test                                                   # page logic
+(cd server && uv run pytest)                               # proxy logic
+npm run build                                              # typecheck and build into dist/
+```
+
+`?dark=0` or `?dark=1` on the page fixes day or night colors.
+
+## How it works
+
+| Part | What it does |
+|---|---|
+| `server/` | A small Python proxy (no framework). Every 15 s at most it fetches BART's GTFS-RT trip updates, joins them to the timetable (downloaded at start and once a day) and answers `GET /api/trains` with each train's stops and times. BART's feed has no CORS headers, so the browser can't read it directly. |
+| `tools/build_network.py` | Builds `public/data/network.json`: stations, the track between each pair of neighboring stations (cut from BART's `shapes.txt`), the hand-made diagram layout, and the coastline. Run it again when BART's timetable changes shape (new stations or lines). |
+| `src/` | The page: plain TypeScript and a 2D canvas, no framework. |
+
+How a train is placed:
+
+1. The feed lists, for each trip, the stops still ahead with predicted arrival and departure times. It drops a stop once the train leaves it, so the proxy adds that stop back: from what it saw on an earlier poll, else from the timetable (keeping the scheduled running time to the next stop), else, for the Antioch shuttles the timetable doesn't know, from the station graph.
+2. The page finds the two stops the train is between at this moment and moves it along the track between them, speeding up out of a station and slowing into the next one.
+3. When a new prediction moves a train back, it waits rather than reverse; when it moves it ahead, it hurries.
+4. Both views share these positions: a train is "40% of the way from Fruitvale to Coliseum", drawn on the real track or on the diagram's straight line, or anywhere between while the view changes.
+
+The Oakland Airport connector isn't in BART's real-time feed, so those cars run from the timetable.
+
+## Known limits
+
+- Positions are estimates. A train held between stations creeps on, then waits near the next station until the predictions catch up.
+- The static timetable runs to about 10 January 2027; the proxy downloads BART's current one each day, so nothing needs doing unless BART changes its lines.
+- Up to the first poll after the proxy starts, trains already between stations are placed from the timetable alone.
+
+## Hosting
+
+The same setup as marblemoose: the page on GitHub Pages, the proxy on Cloud Run in the same Google Cloud project, deployed by GitHub Actions without key files.
+
+1. In Cloud Shell: `bash server/infra/bootstrap.sh tarheel-apps <owner>/<repo>`.
+2. In the repo's Settings, Pages: source "GitHub Actions".
+3. In Settings, Secrets and variables, Actions, Variables: `DEPLOY_PROXY` = `1`, and after the first proxy deploy, `API_URL` = `https://bartmap-proxy-<project number>.us-central1.run.app/api/trains`.
+
+The proxy runs one instance at a time and scales to zero when nobody is watching; the first visit after a quiet spell waits a few seconds while it downloads the timetable.
+
+## Data and credits
+
+- Train data: BART's GTFS and GTFS-RT feeds, under BART's developer license. This site is not affiliated with or endorsed by BART and uses no BART logos.
+- Coastline: © OpenStreetMap contributors (ODbL), via the [geo-maps](https://github.com/simonepri/geo-maps) land polygons.

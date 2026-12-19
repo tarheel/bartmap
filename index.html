@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="theme-color" content="#27314a" />
+    <title>Bay Trains</title>
+  </head>
+  <body>
+    <canvas id="map" aria-label="Map of Bay Area trains"></canvas>
+    <header>
+      <div class="brand">
+        <h1>Bay Trains</h1>
+        <p id="count">Finding trains…</p>
+      </div>
+      <div id="toggle" role="group" aria-label="View">
+        <button data-mode="map" aria-pressed="true">Map</button>
+        <button data-mode="diagram" aria-pressed="false">Diagram</button>
+      </div>
+    </header>
+    <div id="legend"></div>
+    <button id="reset" hidden>Show everything</button>
+    <div id="card" hidden>
+      <div class="title"></div>
+      <div class="where"></div>
+      <div class="buttons"><button class="follow">Follow</button><button class="close" aria-label="Close">✕</button></div>
+    </div>
+    <div id="status" hidden></div>
+    <footer>Train positions are estimates from BART’s real-time predictions. Not affiliated with BART. Map data © OpenStreetMap contributors.</footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

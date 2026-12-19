@@ -1,0 +1,256 @@
+import './style.css';
+import { darkness, drawFrame, palette, type Hit } from './draw';
+import { loadNetwork, type Network } from './network';
+import { ShownTrain, splitProgress, type TrainsResponse } from './trains';
+import { View, type Pt } from './view';
+
+const API = import.meta.env.VITE_API_URL ?? `${import.meta.env.BASE_URL}api/trains`;
+const POLL_MS = 15_000;
+/** ?dark=0 or ?dark=1 fixes day or night colors (for looking at both). */
+const forcedDark = new URLSearchParams(location.search).get('dark');
+
+const canvas = document.querySelector<HTMLCanvasElement>('#map')!;
+const ctx = canvas.getContext('2d')!;
+const countEl = document.querySelector<HTMLElement>('#count')!;
+const legendEl = document.querySelector<HTMLElement>('#legend')!;
+const cardEl = document.querySelector<HTMLElement>('#card')!;
+const statusEl = document.querySelector<HTMLElement>('#status')!;
+const toggleBtns = [...document.querySelectorAll<HTMLButtonElement>('#toggle button')];
+const resetBtn = document.querySelector<HTMLButtonElement>('#reset')!;
+
+let net: Network;
+let view: View;
+const trains = new Map<string, ShownTrain>();
+/** Server clock minus this device's clock, seconds. */
+let clockSkew = 0;
+let lastData = 0;
+let selected: string | null = null;
+let following = false;
+let hits: Hit[] = [];
+let target = 0; // morph target: 0 map, 1 diagram
+
+const now = () => Date.now() / 1000 + clockSkew;
+
+async function poll() {
+  try {
+    const r = await fetch(API, { cache: 'no-store' });
+    if (!r.ok) throw new Error(String(r.status));
+    const body: TrainsResponse = await r.json();
+    clockSkew = body.now - Date.now() / 1000;
+    const ids = new Set<string>();
+    for (const d of body.trains) {
+      ids.add(d.id);
+      const t = trains.get(d.id);
+      if (t) t.update(d);
+      else trains.set(d.id, new ShownTrain(d));
+    }
+    for (const [id, t] of trains) if (!ids.has(id)) t.gone = true; else t.gone = false;
+    lastData = Date.now();
+    statusEl.textContent = '';
+    statusEl.hidden = true;
+  } catch {
+    if (Date.now() - lastData > 60_000) {
+      statusEl.textContent = 'Can’t reach the train feed right now. Trying again…';
+      statusEl.hidden = false;
+    }
+  }
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(innerWidth * dpr);
+  canvas.height = Math.round(innerHeight * dpr);
+  canvas.style.width = `${innerWidth}px`;
+  canvas.style.height = `${innerHeight}px`;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const top = document.querySelector('header')!.getBoundingClientRect().bottom + 8;
+  view.resize(innerWidth, innerHeight, { t: top, r: 16, b: 64, l: 16 });
+}
+
+function setMode(mode: 'map' | 'diagram') {
+  target = mode === 'diagram' ? 1 : 0;
+  for (const b of toggleBtns) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+  localStorage.setItem('mode', mode);
+}
+
+function formatIn(seconds: number): string {
+  const min = Math.round(seconds / 60);
+  if (min <= 0) return 'now';
+  return min === 1 ? 'in 1 minute' : `in ${min} minutes`;
+}
+
+function updateCard() {
+  const t = selected ? trains.get(selected) : undefined;
+  if (!t || t.shown === null) {
+    cardEl.hidden = true;
+    if (t === undefined) selected = null;
+    return;
+  }
+  const line = net.lines[t.data.line];
+  const stops = t.data.stops;
+  const { i, frac } = splitProgress(t.shown, stops.length);
+  const name = (c: string) => net.stations[c]?.short ?? c;
+  let where: string;
+  if (frac === 0) {
+    where = i === stops.length - 1 ? `Arrived at ${name(stops[i][0])}` : `Waiting at ${name(stops[i][0])}`;
+  } else {
+    const next = stops[i + 1];
+    where = `Next stop ${name(next[0])}, ${formatIn(next[1] - now())}`;
+  }
+  cardEl.hidden = false;
+  cardEl.style.setProperty('--line', line?.color ?? '#888');
+  cardEl.querySelector('.title')!.textContent = `${line?.name ?? ''} line to ${name(t.data.dest)}`;
+  cardEl.querySelector('.where')!.textContent = where;
+  cardEl.querySelector('.follow')!.textContent = following ? 'Following' : 'Follow';
+}
+
+function updateCounts() {
+  const counts: Record<string, number> = {};
+  let total = 0;
+  for (const t of trains.values()) {
+    if (t.shown === null) continue;
+    counts[t.data.line] = (counts[t.data.line] ?? 0) + 1;
+    total++;
+  }
+  countEl.textContent = total === 0 ? 'No trains running right now' : total === 1 ? '1 train running' : `${total} trains running`;
+  legendEl.replaceChildren(
+    ...Object.entries(net.lines).map(([id, l]) => {
+      const el = document.createElement('span');
+      el.className = 'chip';
+      el.style.setProperty('--line', l.color);
+      el.textContent = `${l.name} ${counts[id] ?? 0}`;
+      return el;
+    }),
+  );
+}
+
+let last = performance.now();
+let countTick = 0;
+function frame(ms: number) {
+  const dt = Math.min(0.25, (ms - last) / 1000);
+  last = ms;
+  const t = now();
+  const speed = dt / 0.9;
+  view.morph = target > view.morph ? Math.min(target, view.morph + speed) : Math.max(target, view.morph - speed);
+  for (const [id, tr] of trains) {
+    tr.step(t, dt);
+    if (tr.gone && tr.shown === null) trains.delete(id);
+  }
+  if (following && selected) {
+    const h = hits.find((x) => x.train.data.id === selected);
+    if (h) {
+      const k = 1 - Math.exp(-dt / 0.4);
+      view.panX += (view.w / 2 - h.p[0]) * k;
+      view.panY += (view.h / 2 - h.p[1]) * k;
+    }
+  }
+  const pal = palette(forcedDark !== null ? Number(forcedDark) : darkness(t));
+  document.documentElement.style.setProperty('--ink', pal.ink);
+  document.body.classList.toggle('night', pal.night > 0.5);
+  hits = drawFrame(ctx, view, [...trains.values()], pal, selected, ms / 1000);
+  resetBtn.hidden = view.zoom <= 1.01 && Math.abs(view.panX) < 1 && Math.abs(view.panY) < 1;
+  if ((countTick += dt) > 0.5) {
+    countTick = 0;
+    updateCounts();
+    updateCard();
+  }
+  requestAnimationFrame(frame);
+}
+
+// --- touch and mouse: drag to pan, pinch or wheel to zoom, tap a train to pick it ---
+const pointers = new Map<number, Pt>();
+let pinchDist = 0;
+let moved = 0;
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, [e.clientX, e.clientY]);
+  moved = 0;
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinchDist = Math.hypot(a[0] - b[0], a[1] - b[1]);
+  }
+});
+canvas.addEventListener('pointermove', (e) => {
+  const prev = pointers.get(e.pointerId);
+  if (!prev) return;
+  const cur: Pt = [e.clientX, e.clientY];
+  pointers.set(e.pointerId, cur);
+  if (pointers.size === 1) {
+    view.panX += cur[0] - prev[0];
+    view.panY += cur[1] - prev[1];
+    moved += Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+    if (moved > 6) following = false;
+    view.clampPan();
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    if (pinchDist > 0) view.zoomAt([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d / pinchDist);
+    pinchDist = d;
+    moved = 100;
+  }
+});
+const up = (e: PointerEvent) => {
+  const wasTap = pointers.size === 1 && moved < 6;
+  pointers.delete(e.pointerId);
+  pinchDist = 0;
+  if (!wasTap) return;
+  let best: Hit | null = null;
+  let bestD = 26;
+  for (const h of hits) {
+    const d = Math.hypot(h.p[0] - e.clientX, h.p[1] - e.clientY);
+    if (d < bestD) {
+      bestD = d;
+      best = h;
+    }
+  }
+  selected = best ? best.train.data.id : null;
+  following = false;
+  updateCard();
+};
+canvas.addEventListener('pointerup', up);
+canvas.addEventListener('pointercancel', up);
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  view.zoomAt([e.clientX, e.clientY], Math.exp(-e.deltaY * 0.0015));
+}, { passive: false });
+canvas.addEventListener('dblclick', (e) => view.zoomAt([e.clientX, e.clientY], 2));
+
+for (const b of toggleBtns) b.addEventListener('click', () => setMode(b.dataset.mode as 'map' | 'diagram'));
+resetBtn.addEventListener('click', () => {
+  view.zoom = 1;
+  view.panX = view.panY = 0;
+  following = false;
+});
+cardEl.querySelector('.follow')!.addEventListener('click', () => {
+  following = !following;
+  if (following && view.zoom < 3) view.zoom = 3;
+  updateCard();
+});
+cardEl.querySelector('.close')!.addEventListener('click', () => {
+  selected = null;
+  following = false;
+  updateCard();
+});
+
+async function start() {
+  net = await loadNetwork(`${import.meta.env.BASE_URL}data/network.json`);
+  view = new View(net);
+  const mode = localStorage.getItem('mode') === 'diagram' ? 'diagram' : 'map';
+  setMode(mode);
+  view.morph = target;
+  resize();
+  addEventListener('resize', resize);
+  await poll();
+  setInterval(() => {
+    if (!document.hidden) poll();
+  }, POLL_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) poll();
+  });
+  requestAnimationFrame(frame);
+}
+
+start().catch((e) => {
+  statusEl.hidden = false;
+  statusEl.textContent = `Couldn’t start: ${e}`;
+});
