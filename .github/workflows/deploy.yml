@@ -28,8 +28,8 @@ jobs:
       - run: npm run build
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
-          # The proxy on Cloud Run (see server/README.md). Set it under Settings, Secrets and variables, Actions, Variables.
-          VITE_API_URL: ${{ vars.API_URL }}
+          # The proxy on Cloud Run; a repository variable API_URL overrides it.
+          VITE_API_URL: ${{ vars.API_URL || 'https://bartmap-proxy-954750555953.us-central1.run.app/api/trains' }}
       - if: github.ref == 'refs/heads/main'
         uses: actions/configure-pages@v6
       - if: github.ref == 'refs/heads/main'

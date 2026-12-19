@@ -48,7 +48,9 @@ The same setup as marblemoose: the page on GitHub Pages, the proxy on Cloud Run 
 
 1. In Cloud Shell: `bash server/infra/bootstrap.sh tarheel-apps <owner>/<repo>`.
 2. In the repo's Settings, Pages: source "GitHub Actions".
-3. In Settings, Secrets and variables, Actions, Variables: `DEPLOY_PROXY` = `1`, and after the first proxy deploy, `API_URL` = `https://bartmap-proxy-<project number>.us-central1.run.app/api/trains`.
+3. In Settings, Secrets and variables, Actions, Variables: `DEPLOY_PROXY` = `1`.
+
+The page finds the proxy at the address in `.env.production` (a repository variable `API_URL` overrides it).
 
 The proxy runs one instance at a time and scales to zero when nobody is watching; the first visit after a quiet spell waits a few seconds while it downloads the timetable.
 
