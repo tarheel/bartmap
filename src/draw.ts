@@ -141,15 +141,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, st: FrameSt
   const shown = (line: string) => st.focus === null || st.focus === line;
 
   // Ground.
-  ctx.fillStyle = pal.water;
-  ctx.fillRect(0, 0, w, h);
-  if (st.satellite) {
-    st.satellite.draw(ctx, view, st.dpr);
-    if (pal.night > 0) {
-      ctx.fillStyle = `rgba(8,14,32,${0.45 * pal.night})`;
-      ctx.fillRect(0, 0, w, h);
-    }
-  } else {
+  const landPath = () => {
     ctx.beginPath();
     for (const poly of view.land) {
       for (const ring of poly) {
@@ -160,6 +152,26 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, st: FrameSt
         ctx.closePath();
       }
     }
+  };
+  ctx.fillStyle = pal.water;
+  ctx.fillRect(0, 0, w, h);
+  if (st.satellite) {
+    st.satellite.draw(ctx, view, st.dpr);
+    // The imagery stops raggedly out at sea: paint the water over it while zoomed out, fading away
+    // as you zoom in (where the photo's own shoreline is better than ours).
+    const sea = Math.max(0, Math.min(1, (10 - view.zoom) / 6));
+    if (sea > 0) {
+      landPath();
+      ctx.rect(0, 0, w, h);
+      ctx.fillStyle = `rgba(22,52,82,${0.92 * sea})`;
+      ctx.fill('evenodd');
+    }
+    if (pal.night > 0) {
+      ctx.fillStyle = `rgba(8,14,32,${0.45 * pal.night})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+  } else {
+    landPath();
     ctx.fillStyle = pal.land;
     ctx.fill('evenodd');
     ctx.strokeStyle = pal.coast;
