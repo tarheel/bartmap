@@ -2,10 +2,12 @@ import './style.css';
 import { darkness, drawFrame, palette, type Hit } from './draw';
 import { ATTRIBUTION, TileLayer } from './tiles';
 import { loadNetwork, type Network } from './network';
+import { clockText, Replay, WINDOWS, type HistoryResponse } from './replay';
 import { ShownTrain, splitProgress, type TrainsResponse } from './trains';
 import { MAX_ZOOM, View, type Pt } from './view';
 
 const API = import.meta.env.VITE_API_URL ?? `${import.meta.env.BASE_URL}api/trains`;
+const HISTORY_API = API.replace(/trains$/, 'history');
 const POLL_MS = 15_000;
 /** ?dark=0 or ?dark=1 fixes day or night colors (for looking at both). */
 const forcedDark = new URLSearchParams(location.search).get('dark');
@@ -38,6 +40,16 @@ let you: { lon: number; lat: number; accuracy: number } | null = null;
 let locateWatch: number | null = null;
 let centerOnYou = false;
 let dpr = 1;
+
+const replayBtn = document.querySelector<HTMLButtonElement>('#replay-open')!;
+const replayEl = document.querySelector<HTMLElement>('#replay')!;
+const playBtn = replayEl.querySelector<HTMLButtonElement>('.play')!;
+const scrubEl = replayEl.querySelector<HTMLInputElement>('input')!;
+const windowBtns = [...replayEl.querySelectorAll<HTMLButtonElement>('.windows button')];
+let replay: Replay | null = null;
+let replayMinutes = '15';
+/** Counts requests for a replay, so that only the latest one's answer is used. */
+let replayAsk = 0;
 
 const now = () => Date.now() / 1000 + clockSkew;
 
@@ -74,7 +86,14 @@ function resize() {
   canvas.style.height = `${innerHeight}px`;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const top = document.querySelector('header')!.getBoundingClientRect().bottom + 8;
-  view.resize(innerWidth, innerHeight, { t: top, r: 16, b: 64, l: 16 });
+  let bottom = 64;
+  if (!replayEl.hidden) {
+    // The replay bar sits on top of the legend, and the map keeps clear of it.
+    replayEl.style.bottom = `${innerHeight - legendEl.getBoundingClientRect().top + 8}px`;
+    bottom = innerHeight - replayEl.getBoundingClientRect().top + 16;
+  }
+  document.body.style.setProperty('--card-bottom', replayEl.hidden ? '72px' : `${bottom - 8}px`);
+  view.resize(innerWidth, innerHeight, { t: top, r: 16, b: bottom, l: 16 });
 }
 
 function setMode(mode: 'map' | 'satellite') {
@@ -86,7 +105,7 @@ function setMode(mode: 'map' | 'satellite') {
 
 function setFocus(line: string | null) {
   focus = line;
-  if (selected && focus && trains.get(selected)?.data.line !== focus) {
+  if (selected && focus && current().get(selected)?.data.line !== focus) {
     selected = null;
     following = false;
   }
@@ -151,7 +170,7 @@ function formatIn(seconds: number): string {
 }
 
 function updateCard() {
-  const t = selected ? trains.get(selected) : undefined;
+  const t = selected ? current().get(selected) : undefined;
   if (!t || t.shown === null) {
     cardEl.hidden = true;
     if (t === undefined) selected = null;
@@ -166,7 +185,7 @@ function updateCard() {
     where = i === stops.length - 1 ? `Arrived at ${name(stops[i][0])}` : `Waiting at ${name(stops[i][0])}`;
   } else {
     const next = stops[i + 1];
-    where = `Next stop ${name(next[0])}, ${formatIn(next[1] - now())}`;
+    where = `Next stop ${name(next[0])}, ${formatIn(next[1] - clock())}`;
   }
   cardEl.hidden = false;
   cardEl.style.setProperty('--line', line?.color ?? '#888');
@@ -178,12 +197,13 @@ function updateCard() {
 function updateCounts() {
   const counts: Record<string, number> = {};
   let total = 0;
-  for (const t of trains.values()) {
+  for (const t of current().values()) {
     if (t.shown === null) continue;
     counts[t.data.line] = (counts[t.data.line] ?? 0) + 1;
     total++;
   }
-  countEl.textContent = total === 0 ? 'No trains running right now' : total === 1 ? '1 train running' : `${total} trains running`;
+  if (replay && !replay.recorded) countEl.textContent = 'Nothing recorded at this time';
+  else countEl.textContent = total === 0 ? replay ? 'No trains running' : 'No trains running right now' : total === 1 ? '1 train running' : `${total} trains running`;
   if (!legendEl.childElementCount) {
     for (const [id, l] of Object.entries(net.lines)) {
       const el = document.createElement('button');
@@ -202,15 +222,79 @@ function updateCounts() {
   }
 }
 
+/** The trains and the moment on screen: live, or the replay's. */
+const current = () => replay?.trains ?? trains;
+const clock = () => replay?.t ?? now();
+
+function pick(id: string | null) {
+  selected = id;
+  following = false;
+  updateCard();
+}
+
+async function openReplay(minutes: string) {
+  const ask = ++replayAsk;
+  replay = null;
+  replayMinutes = minutes;
+  pick(null);
+  replayEl.hidden = false;
+  document.body.classList.add('replaying');
+  resize();
+  for (const b of windowBtns) b.setAttribute('aria-pressed', String(b.dataset.minutes === minutes));
+  replayNote('Loading…');
+  try {
+    const r = await fetch(`${HISTORY_API}?minutes=${minutes}`);
+    if (!r.ok) throw new Error(String(r.status));
+    const body: HistoryResponse = await r.json();
+    if (ask !== replayAsk) return;
+    if (body.recorded.length === 0 || body.to - body.recorded[0][0] < 60) {
+      replayNote('Recording has only just begun. Try again in a few minutes.');
+      return;
+    }
+    replay = new Replay(body, WINDOWS[minutes].plays, net);
+    scrubEl.min = String(replay.from);
+    scrubEl.max = String(replay.to);
+    pick(null);
+    replayNote(replay.from - body.from > 120 ? `Recording began ${clockText(replay.from, minutes === '1440')}` : '');
+    updateReplay();
+  } catch {
+    if (ask === replayAsk) replayNote('Couldn’t load the replay.');
+  }
+}
+
+function closeReplay() {
+  replayAsk++;
+  replay = null;
+  pick(null);
+  replayEl.hidden = true;
+  document.body.classList.remove('replaying');
+  resize();
+}
+
+function replayNote(text: string) {
+  replayEl.querySelector('.note')!.textContent = text;
+  playBtn.disabled = scrubEl.disabled = !replay;
+  if (!replay) replayEl.querySelector('.clock')!.textContent = '';
+}
+
+function updateReplay() {
+  if (!replay) return;
+  scrubEl.value = String(replay.t);
+  replayEl.querySelector('.clock')!.textContent = clockText(replay.t, replayMinutes === '1440');
+  playBtn.textContent = replay.playing ? '❚❚' : '▶';
+  playBtn.setAttribute('aria-label', replay.playing ? 'Pause' : 'Play');
+}
+
 let last = performance.now();
 let countTick = 0;
 function frame(ms: number) {
   const dt = Math.min(0.25, (ms - last) / 1000);
   last = ms;
-  const t = now();
+  replay?.tick(dt);
+  updateReplay();
   view.step(dt);
   for (const [id, tr] of trains) {
-    tr.step(t, dt);
+    tr.step(now(), dt);
     if (tr.gone && tr.shown === null) trains.delete(id);
   }
   if (following && selected) {
@@ -221,10 +305,10 @@ function frame(ms: number) {
       view.panY += (view.h / 2 - h.p[1]) * k;
     }
   }
-  const pal = palette(forcedDark !== null ? Number(forcedDark) : darkness(t));
+  const pal = palette(forcedDark !== null ? Number(forcedDark) : darkness(clock()));
   document.documentElement.style.setProperty('--ink', pal.ink);
   document.body.classList.toggle('night', pal.night > 0.5);
-  hits = drawFrame(ctx, view, { trains: [...trains.values()], selected, focus, satellite, dpr, you }, pal, ms / 1000);
+  hits = drawFrame(ctx, view, { trains: [...current().values()], selected, focus, satellite, dpr, you }, pal, ms / 1000);
   resetBtn.hidden = view.targetZoom <= 1.01 && Math.abs(view.panX) < 1 && Math.abs(view.panY) < 1;
   if ((countTick += dt) > 0.5) {
     countTick = 0;
@@ -281,9 +365,7 @@ const up = (e: PointerEvent) => {
       best = h;
     }
   }
-  selected = best ? best.train.data.id : null;
-  following = false;
-  updateCard();
+  pick(best ? best.train.data.id : null);
 };
 canvas.addEventListener('pointerup', up);
 canvas.addEventListener('pointercancel', up);
@@ -308,10 +390,15 @@ cardEl.querySelector('.follow')!.addEventListener('click', () => {
   if (following && view.targetZoom < 12) view.zoomToward([view.w / 2, view.h / 2], Math.min(MAX_ZOOM, 12) / view.targetZoom);
   updateCard();
 });
-cardEl.querySelector('.close')!.addEventListener('click', () => {
-  selected = null;
-  following = false;
-  updateCard();
+cardEl.querySelector('.close')!.addEventListener('click', () => pick(null));
+replayBtn.addEventListener('click', () => (replayEl.hidden ? openReplay(replayMinutes) : closeReplay()));
+replayEl.querySelector('.close')!.addEventListener('click', closeReplay);
+for (const b of windowBtns) b.addEventListener('click', () => openReplay(b.dataset.minutes!));
+playBtn.addEventListener('click', () => replay?.toggle());
+scrubEl.addEventListener('input', () => {
+  if (!replay) return;
+  replay.playing = false;
+  replay.seek(Number(scrubEl.value));
 });
 
 async function start() {

@@ -59,4 +59,4 @@ jobs:
           gcloud run deploy $SERVICE --image $IMAGE --region $REGION \
             --service-account bartmap-run@$PROJECT.iam.gserviceaccount.com \
             --allow-unauthenticated --min-instances 0 --max-instances 2 --memory 512Mi --cpu 1 \
-            --set-env-vars "^@^ALLOWED_ORIGINS=https://${{ github.repository_owner }}.github.io,http://localhost:5173"
+            --set-env-vars "^@^ALLOWED_ORIGINS=https://${{ github.repository_owner }}.github.io,http://localhost:5173@HISTORY_BUCKET=$PROJECT-bartmap-history"
