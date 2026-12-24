@@ -13,10 +13,15 @@
         <h1>Bay Trains</h1>
         <p id="count">Finding trains…</p>
       </div>
-      <button id="replay-open">Replay</button>
-      <div id="toggle" role="group" aria-label="View">
-        <button data-mode="map" aria-pressed="true">Map</button>
-        <button data-mode="satellite" aria-pressed="false">Satellite</button>
+      <div class="switches">
+        <div id="when" class="seg" role="group" aria-label="Time">
+          <button data-when="live" aria-pressed="true">Live</button>
+          <button data-when="replay" aria-pressed="false">Replay</button>
+        </div>
+        <div id="toggle" class="seg" role="group" aria-label="View">
+          <button data-mode="map" aria-pressed="true">Map</button>
+          <button data-mode="satellite" aria-pressed="false">Satellite</button>
+        </div>
       </div>
     </header>
     <div id="legend"></div>
@@ -38,7 +43,6 @@
           <button data-minutes="60" aria-pressed="false">1 hour</button>
           <button data-minutes="1440" aria-pressed="false">24 hours</button>
         </div>
-        <button class="close" aria-label="Back to live">Live</button>
       </div>
       <div class="row">
         <button class="play" aria-label="Pause">❚❚</button>
@@ -48,7 +52,7 @@
       <div class="note" role="status"></div>
     </div>
     <div id="status" hidden></div>
-    <footer>Positions are estimates from BART’s real-time predictions · Not affiliated with BART · Map © OpenStreetMap contributors<span id="credit"></span></footer>
+    <footer>© OpenStreetMap<span id="credit"></span></footer>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

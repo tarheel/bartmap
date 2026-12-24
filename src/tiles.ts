@@ -8,7 +8,7 @@ import type { View } from './view';
 
 const URL = (z: number, x: number, y: number) =>
   `https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/${z}/${y}/${x}`;
-export const ATTRIBUTION = 'Imagery: USGS The National Map';
+export const ATTRIBUTION = 'USGS';
 const MAX_Z = 19;
 const MAX_CACHE = 400;
 
