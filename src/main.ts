@@ -41,7 +41,7 @@ let locateWatch: number | null = null;
 let centerOnYou = false;
 let dpr = 1;
 
-const replayBtn = document.querySelector<HTMLButtonElement>('#replay-open')!;
+const whenBtns = [...document.querySelectorAll<HTMLButtonElement>('#when button')];
 const replayEl = document.querySelector<HTMLElement>('#replay')!;
 const playBtn = replayEl.querySelector<HTMLButtonElement>('.play')!;
 const scrubEl = replayEl.querySelector<HTMLInputElement>('input')!;
@@ -93,7 +93,8 @@ function resize() {
     bottom = innerHeight - replayEl.getBoundingClientRect().top + 16;
   }
   document.body.style.setProperty('--card-bottom', replayEl.hidden ? '72px' : `${bottom - 8}px`);
-  view.resize(innerWidth, innerHeight, { t: top, r: 16, b: bottom, l: 16 });
+  // Room at the sides for the end stations' names (Daly City, Antioch) when a narrow screen fits the map by width.
+  view.resize(innerWidth, innerHeight, { t: top, r: 60, b: bottom, l: 64 });
 }
 
 function setMode(mode: 'map' | 'satellite') {
@@ -239,6 +240,7 @@ async function openReplay(minutes: string) {
   pick(null);
   replayEl.hidden = false;
   document.body.classList.add('replaying');
+  setWhen('replay');
   resize();
   for (const b of windowBtns) b.setAttribute('aria-pressed', String(b.dataset.minutes === minutes));
   replayNote('Loading…');
@@ -268,7 +270,12 @@ function closeReplay() {
   pick(null);
   replayEl.hidden = true;
   document.body.classList.remove('replaying');
+  setWhen('live');
   resize();
+}
+
+function setWhen(when: 'live' | 'replay') {
+  for (const b of whenBtns) b.setAttribute('aria-pressed', String(b.dataset.when === when));
 }
 
 function replayNote(text: string) {
@@ -305,7 +312,8 @@ function frame(ms: number) {
       view.panY += (view.h / 2 - h.p[1]) * k;
     }
   }
-  const pal = palette(forcedDark !== null ? Number(forcedDark) : darkness(clock()));
+  // The drawn map stays light at all hours; the satellite photos darken at night.
+  const pal = palette(forcedDark !== null ? Number(forcedDark) : satellite ? darkness(clock()) : 0);
   document.documentElement.style.setProperty('--ink', pal.ink);
   document.body.classList.toggle('night', pal.night > 0.5);
   hits = drawFrame(ctx, view, { trains: [...current().values()], selected, focus, satellite, dpr, you }, pal, ms / 1000);
@@ -346,7 +354,11 @@ canvas.addEventListener('pointermove', (e) => {
   } else if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-    if (pinchDist > 0) view.zoomAt([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d / pinchDist);
+    if (pinchDist > 0) {
+      view.zoomAt([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d / pinchDist);
+      // The zoom glide would pull back to its old target otherwise.
+      view.settle();
+    }
     pinchDist = d;
     moved = 100;
   }
@@ -391,8 +403,13 @@ cardEl.querySelector('.follow')!.addEventListener('click', () => {
   updateCard();
 });
 cardEl.querySelector('.close')!.addEventListener('click', () => pick(null));
-replayBtn.addEventListener('click', () => (replayEl.hidden ? openReplay(replayMinutes) : closeReplay()));
-replayEl.querySelector('.close')!.addEventListener('click', closeReplay);
+for (const b of whenBtns) {
+  b.addEventListener('click', () => {
+    if (b.dataset.when === 'replay') {
+      if (replayEl.hidden) openReplay(replayMinutes);
+    } else if (!replayEl.hidden) closeReplay();
+  });
+}
 for (const b of windowBtns) b.addEventListener('click', () => openReplay(b.dataset.minutes!));
 playBtn.addEventListener('click', () => replay?.toggle());
 scrubEl.addEventListener('input', () => {
