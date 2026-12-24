@@ -132,6 +132,9 @@ function drawFog(ctx: CanvasRenderingContext2D, view: View, shapes: { pts: Pt[] 
   ctx.drawImage(fogCanvas, 0, 0, view.w, view.h);
 }
 
+let bgCanvas: HTMLCanvasElement | undefined;
+let bgKey = '';
+
 export function drawFrame(ctx: CanvasRenderingContext2D, view: View, st: FrameState, pal: Palette, nowS: number): Hit[] {
   const { w, h } = view;
   const net = view.net;
@@ -140,135 +143,157 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, st: FrameSt
   const gap = lane * 1.05;
   const shown = (line: string) => st.focus === null || st.focus === line;
 
-  // Ground.
-  const landPath = () => {
-    ctx.beginPath();
-    for (const poly of view.land) {
-      for (const ring of poly) {
-        ring.forEach((p, i) => {
-          const [x, y] = view.cam(p);
-          if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-        });
-        ctx.closePath();
-      }
-    }
-  };
-  ctx.fillStyle = pal.water;
-  ctx.fillRect(0, 0, w, h);
-  if (st.satellite) {
-    st.satellite.draw(ctx, view, st.dpr);
-    // The imagery stops raggedly out at sea: paint the water over it while zoomed out, fading away
-    // as you zoom in (where the photo's own shoreline is better than ours).
-    const sea = Math.max(0, Math.min(1, (10 - view.zoom) / 6));
-    if (sea > 0) {
-      landPath();
-      ctx.rect(0, 0, w, h);
-      ctx.fillStyle = `rgba(22,52,82,${0.92 * sea})`;
-      ctx.fill('evenodd');
-    }
-    if (pal.night > 0) {
-      ctx.fillStyle = `rgba(8,14,32,${0.45 * pal.night})`;
-      ctx.fillRect(0, 0, w, h);
-    }
-  } else {
-    landPath();
-    ctx.fillStyle = pal.land;
-    ctx.fill('evenodd');
-    ctx.strokeStyle = pal.coast;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-  }
-
   const shapes = new Map<string, { s: SegmentShape; pts: Pt[] }>();
   for (const s of view.segments) shapes.set(s.key, { s, pts: view.segmentPoints(s) });
-  drawFog(ctx, view, [...shapes.values()], st.satellite ? `rgba(10,14,24,${0.55 + 0.2 * pal.night})` : pal.fog);
-
   // Lines: each segment carries its lines side by side.
   const laneOffset = (s: SegmentShape, line: string) => {
     const n = s.seg.lines.length;
     const i = s.seg.lines.indexOf(line);
     return (i - (n - 1) / 2) * gap * (s.flip ? -1 : 1);
   };
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (const { s, pts } of shapes.values()) {
-    ctx.beginPath();
-    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-    ctx.strokeStyle = pal.halo;
-    ctx.lineWidth = s.seg.lines.length * gap + lane * 0.9;
-    ctx.globalAlpha = st.focus && !s.seg.lines.includes(st.focus) ? 0.35 : 1;
-    ctx.stroke();
+
+  // Everything under the trains changes only when the view does, so it is drawn once into a
+  // canvas of its own and copied each frame. Redrawing it all (imagery, fog blur, coastline,
+  // lines, labels) 60 times a second kept the browser busy the whole time.
+  const key = [w, h, st.dpr, view.zoom, view.panX, view.panY, st.satellite?.version ?? -1, st.focus, pal.ink, Math.round(pal.night * 50)].join('|');
+  if (key !== bgKey) {
+    bgCanvas ??= document.createElement('canvas');
+    const W = Math.round(w * st.dpr), H = Math.round(h * st.dpr);
+    if (bgCanvas.width !== W || bgCanvas.height !== H) {
+      bgCanvas.width = W;
+      bgCanvas.height = H;
+    }
+    const b = bgCanvas.getContext('2d')!;
+    b.setTransform(st.dpr, 0, 0, st.dpr, 0, 0);
+    paintBackground(b);
+    bgKey = key;
   }
-  // Faded lines first, so the chosen one is drawn over them.
-  for (const pass of [false, true]) {
+  ctx.drawImage(bgCanvas!, 0, 0, w, h);
+
+  function paintBackground(ctx: CanvasRenderingContext2D) {
+    // Ground.
+    const landPath = () => {
+      ctx.beginPath();
+      for (const poly of view.land) {
+        for (const ring of poly) {
+          ring.forEach((p, i) => {
+            const [x, y] = view.cam(p);
+            if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+          });
+          ctx.closePath();
+        }
+      }
+    };
+    ctx.fillStyle = pal.water;
+    ctx.fillRect(0, 0, w, h);
+    if (st.satellite) {
+      st.satellite.draw(ctx, view, st.dpr);
+      // The imagery stops raggedly out at sea: paint the water over it while zoomed out, fading away
+      // as you zoom in (where the photo's own shoreline is better than ours).
+      const sea = Math.max(0, Math.min(1, (10 - view.zoom) / 6));
+      if (sea > 0) {
+        landPath();
+        ctx.rect(0, 0, w, h);
+        ctx.fillStyle = `rgba(22,52,82,${0.92 * sea})`;
+        ctx.fill('evenodd');
+      }
+      if (pal.night > 0) {
+        ctx.fillStyle = `rgba(8,14,32,${0.45 * pal.night})`;
+        ctx.fillRect(0, 0, w, h);
+      }
+    } else {
+      landPath();
+      ctx.fillStyle = pal.land;
+      ctx.fill('evenodd');
+      ctx.strokeStyle = pal.coast;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    drawFog(ctx, view, [...shapes.values()], st.satellite ? `rgba(10,14,24,${0.55 + 0.2 * pal.night})` : pal.fog);
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     for (const { s, pts } of shapes.values()) {
-      for (const line of s.seg.lines) {
-        if (shown(line) !== pass) continue;
-        const off = offsetLine(pts, laneOffset(s, line));
-        ctx.beginPath();
-        off.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-        ctx.strokeStyle = net.lines[line]?.color ?? '#888';
-        ctx.globalAlpha = pass ? 1 : 0.18;
-        ctx.lineWidth = lane;
-        ctx.stroke();
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.strokeStyle = pal.halo;
+      ctx.lineWidth = s.seg.lines.length * gap + lane * 0.9;
+      ctx.globalAlpha = st.focus && !s.seg.lines.includes(st.focus) ? 0.35 : 1;
+      ctx.stroke();
+    }
+    // Faded lines first, so the chosen one is drawn over them.
+    for (const pass of [false, true]) {
+      for (const { s, pts } of shapes.values()) {
+        for (const line of s.seg.lines) {
+          if (shown(line) !== pass) continue;
+          const off = offsetLine(pts, laneOffset(s, line));
+          ctx.beginPath();
+          off.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          ctx.strokeStyle = net.lines[line]?.color ?? '#888';
+          ctx.globalAlpha = pass ? 1 : 0.18;
+          ctx.lineWidth = lane;
+          ctx.stroke();
+        }
       }
     }
-  }
-  ctx.globalAlpha = 1;
+    ctx.globalAlpha = 1;
 
-  // Stations.
-  const lanesAt: Record<string, number> = {};
-  const linesAt: Record<string, Set<string>> = {};
-  for (const s of view.segments) {
-    for (const c of [s.seg.a, s.seg.b]) {
-      lanesAt[c] = Math.max(lanesAt[c] ?? 0, s.seg.lines.length);
-      for (const l of s.seg.lines) (linesAt[c] ??= new Set()).add(l);
+    // Stations.
+    const lanesAt: Record<string, number> = {};
+    const linesAt: Record<string, Set<string>> = {};
+    for (const s of view.segments) {
+      for (const c of [s.seg.a, s.seg.b]) {
+        lanesAt[c] = Math.max(lanesAt[c] ?? 0, s.seg.lines.length);
+        for (const l of s.seg.lines) (linesAt[c] ??= new Set()).add(l);
+      }
     }
-  }
-  const onFocus = (code: string) => st.focus === null || (linesAt[code]?.has(st.focus) ?? false);
-  for (const code of Object.keys(net.stations)) {
-    const [x, y] = view.station(code);
-    if (x < -50 || y < -50 || x > w + 50 || y > h + 50) continue;
-    const big = Math.max(lane * 1.1, ((lanesAt[code] ?? 1) * gap) / 2 + lane * 0.35);
-    const r = big * 0.62;
-    ctx.globalAlpha = onFocus(code) ? 1 : 0.35;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fillStyle = pal.stationFill;
-    ctx.fill();
-    ctx.lineWidth = Math.max(1.5, lane * 0.45);
-    ctx.strokeStyle = pal.ink;
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
+    const onFocus = (code: string) => st.focus === null || (linesAt[code]?.has(st.focus) ?? false);
+    for (const code of Object.keys(net.stations)) {
+      const [x, y] = view.station(code);
+      if (x < -50 || y < -50 || x > w + 50 || y > h + 50) continue;
+      const big = Math.max(lane * 1.1, ((lanesAt[code] ?? 1) * gap) / 2 + lane * 0.35);
+      const r = big * 0.62;
+      ctx.globalAlpha = onFocus(code) ? 1 : 0.35;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fillStyle = pal.stationFill;
+      ctx.fill();
+      ctx.lineWidth = Math.max(1.5, lane * 0.45);
+      ctx.strokeStyle = pal.ink;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
 
-  // Labels: the big stations always, the rest once zoomed in; one that would overlap another is left out.
-  ctx.font = `600 ${Math.round(11 + 1.5 * Math.min(3, grow - 1))}px system-ui, -apple-system, "Segoe UI", sans-serif`;
-  ctx.textBaseline = 'middle';
-  const placed: [number, number, number, number][] = [];
-  const order = Object.entries(net.stations).sort(([a], [b]) => Number(MAJOR.has(b)) - Number(MAJOR.has(a)));
-  for (const [code, stn] of order) {
-    if (!(MAJOR.has(code) || view.zoom > 2.2) || !onFocus(code)) continue;
-    const [x, y] = view.station(code);
-    if (x < -200 || y < -50 || x > w + 200 || y > h + 50) continue;
-    const r = ((lanesAt[code] ?? 1) * gap) / 2 + 7;
-    const side = stn.label;
-    const dx = side.includes('r') ? 1 : side.includes('l') ? -1 : 0;
-    const dy = side.includes('t') ? -1 : side.includes('b') ? 1 : 0;
-    const k = dx && dy ? 0.75 : 1;
-    ctx.textAlign = dx > 0 ? 'left' : dx < 0 ? 'right' : 'center';
-    const lx = x + dx * r * k;
-    const ly = y + dy * (r + 3) * k;
-    const tw = ctx.measureText(stn.short).width;
-    const left = dx > 0 ? lx : dx < 0 ? lx - tw : lx - tw / 2;
-    const box: [number, number, number, number] = [left, ly - 7, left + tw, ly + 7];
-    if (placed.some((q) => box[0] < q[2] && box[2] > q[0] && box[1] < q[3] && box[3] > q[1])) continue;
-    placed.push(box);
-    ctx.lineWidth = 3.5;
-    ctx.strokeStyle = pal.halo;
-    ctx.strokeText(stn.short, lx, ly);
-    ctx.fillStyle = pal.ink;
-    ctx.fillText(stn.short, lx, ly);
+    // Labels: the big stations always, the rest once zoomed in; one that would overlap another is left out.
+    ctx.font = `600 ${Math.round(11 + 1.5 * Math.min(3, grow - 1))}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+    ctx.textBaseline = 'middle';
+    const placed: [number, number, number, number][] = [];
+    const order = Object.entries(net.stations).sort(([a], [b]) => Number(MAJOR.has(b)) - Number(MAJOR.has(a)));
+    for (const [code, stn] of order) {
+      if (!(MAJOR.has(code) || view.zoom > 2.2) || !onFocus(code)) continue;
+      const [x, y] = view.station(code);
+      if (x < -200 || y < -50 || x > w + 200 || y > h + 50) continue;
+      const r = ((lanesAt[code] ?? 1) * gap) / 2 + 7;
+      const side = stn.label;
+      const dx = side.includes('r') ? 1 : side.includes('l') ? -1 : 0;
+      const dy = side.includes('t') ? -1 : side.includes('b') ? 1 : 0;
+      const k = dx && dy ? 0.75 : 1;
+      ctx.textAlign = dx > 0 ? 'left' : dx < 0 ? 'right' : 'center';
+      const lx = x + dx * r * k;
+      const ly = y + dy * (r + 3) * k;
+      const tw = ctx.measureText(stn.short).width;
+      const left = dx > 0 ? lx : dx < 0 ? lx - tw : lx - tw / 2;
+      const box: [number, number, number, number] = [left, ly - 7, left + tw, ly + 7];
+      if (placed.some((q) => box[0] < q[2] && box[2] > q[0] && box[1] < q[3] && box[3] > q[1])) continue;
+      placed.push(box);
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = pal.halo;
+      ctx.strokeText(stn.short, lx, ly);
+      ctx.fillStyle = pal.ink;
+      ctx.fillText(stn.short, lx, ly);
+    }
+
   }
 
   // Trains: at least a few line-widths long, and their real length (about 150 m) once zoomed in far.
