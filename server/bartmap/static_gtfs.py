@@ -69,7 +69,28 @@ def service_day_start(d: date) -> float:
 
 
 class StaticGtfs:
-    def __init__(self, data: bytes):
+    """One or more timetables read together.
+
+    BART publishes the next season's timetable a few weeks before it starts, and from then on its
+    download holds only the new season. Reading the current season's copy alongside keeps today's
+    trips known. Trip and service ids differ between seasons, so the two simply add up; stations
+    and routes come from the last one read.
+    """
+
+    def __init__(self, data: bytes | list[bytes]):
+        self.stations: dict[str, Station] = {}
+        self.stop_station: dict[str, str] = {}
+        self.routes: dict[str, Route] = {}
+        self.trips: dict[str, Trip] = {}
+        self.calendar: dict[str, dict] = {}
+        self.calendar_dates: dict[tuple[str, str], str] = {}
+        self.shapes: dict[str, list[tuple[float, float]]] = {}
+        for d in data if isinstance(data, list) else [data]:
+            self._add(d)
+        self.feed_end = max((r["end_date"] for r in self.calendar.values()), default="")
+        self._hop_times = None
+
+    def _add(self, data: bytes):
         z = zipfile.ZipFile(io.BytesIO(data))
 
         def rows(name):
@@ -78,8 +99,6 @@ class StaticGtfs:
             with z.open(name) as f:
                 return list(csv.DictReader(io.TextIOWrapper(f, "utf-8-sig")))
 
-        self.stations: dict[str, Station] = {}
-        self.stop_station: dict[str, str] = {}
         stops = rows("stops.txt")
         for r in stops:
             if r.get("location_type") == "1":
@@ -89,20 +108,19 @@ class StaticGtfs:
                 self.stop_station[r["stop_id"]] = r["parent_station"]
 
         realtime = {r["route_id"]: r["realtime_enabled"] == "1" for r in rows("realtime_routes.txt")}
-        self.routes: dict[str, Route] = {}
         for r in rows("routes.txt"):
             if r["route_type"] != "1":  # bus bridges are route_type 3
                 continue
             line = r["route_short_name"].split("-")[0].lower()
             self.routes[r["route_id"]] = Route(r["route_id"], line, "#" + r["route_color"].upper(), realtime.get(r["route_id"], True))
 
-        self.trips: dict[str, Trip] = {}
+        trips: dict[str, Trip] = {}
         for r in rows("trips.txt"):
             if r["route_id"] in self.routes:
-                self.trips[r["trip_id"]] = Trip(r["trip_id"], r["route_id"], r["service_id"], r["shape_id"], r["trip_headsign"])
+                trips[r["trip_id"]] = Trip(r["trip_id"], r["route_id"], r["service_id"], r["shape_id"], r["trip_headsign"])
         raw: dict[str, list] = {}
         for r in rows("stop_times.txt"):
-            if r["trip_id"] in self.trips and r["stop_id"] in self.stop_station:
+            if r["trip_id"] in trips and r["stop_id"] in self.stop_station:
                 raw.setdefault(r["trip_id"], []).append(
                     (
                         int(r["stop_sequence"]),
@@ -113,24 +131,18 @@ class StaticGtfs:
                 )
         for trip_id, lst in raw.items():
             lst.sort()
-            self.trips[trip_id].stops = merge_repeats([(c, a, d) for _, c, a, d in lst])
-        self.trips = {k: t for k, t in self.trips.items() if len(t.stops) >= 2}
+            trips[trip_id].stops = merge_repeats([(c, a, d) for _, c, a, d in lst])
+        self.trips.update({k: t for k, t in trips.items() if len(t.stops) >= 2})
 
-        self.calendar = {r["service_id"]: r for r in rows("calendar.txt")}
-        self.calendar_dates: dict[tuple[str, str], str] = {
-            (r["service_id"], r["date"]): r["exception_type"] for r in rows("calendar_dates.txt")
-        }
+        self.calendar.update({r["service_id"]: r for r in rows("calendar.txt")})
+        self.calendar_dates.update({(r["service_id"], r["date"]): r["exception_type"] for r in rows("calendar_dates.txt")})
 
-        self.shapes: dict[str, list[tuple[float, float]]] = {}
         pts: dict[str, list] = {}
         for r in rows("shapes.txt"):
             pts.setdefault(r["shape_id"], []).append((int(r["shape_pt_sequence"]), float(r["shape_pt_lat"]), float(r["shape_pt_lon"])))
         for sid, lst in pts.items():
             lst.sort()
             self.shapes[sid] = [(lat, lon) for _, lat, lon in lst]
-
-        self.feed_end = max((r["end_date"] for r in self.calendar.values()), default="")
-        self._hop_times = None
 
     def runs_on(self, service_id: str, d: date) -> bool:
         key = d.strftime("%Y%m%d")
@@ -167,3 +179,10 @@ class StaticGtfs:
                     samples.setdefault((a, b), []).append(arr - dep)
             self._hop_times = {k: sorted(v)[len(v) // 2] for k, v in samples.items()}
         return self._hop_times
+
+
+def calendar_end(data: bytes) -> str:
+    """The last service date (YYYYMMDD) in a timetable zip."""
+    z = zipfile.ZipFile(io.BytesIO(data))
+    with z.open("calendar.txt") as f:
+        return max((r["end_date"] for r in csv.DictReader(io.TextIOWrapper(f, "utf-8-sig"))), default="")

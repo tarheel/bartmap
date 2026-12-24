@@ -1,0 +1,37 @@
+name: Save BART's timetable
+
+# Weekly: keeps a copy of each season's timetable in the proxy's image (see tools/save_timetable.py),
+# then redeploys the proxy if anything changed.
+on:
+  schedule:
+    - cron: "17 13 * * 1" # Mondays, early morning Pacific
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - id: save
+        run: |
+          out=$(python tools/save_timetable.py)
+          echo "$out"
+          if echo "$out" | grep -q '^changed$'; then echo "changed=1" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.save.outputs.changed == '1'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add server/bartmap/timetables
+          git commit -m "Save BART's current timetable"
+          git push
+          # A push made with the workflow token starts no workflows, so start the proxy deploy by hand.
+          gh workflow run server.yml --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
