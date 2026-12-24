@@ -1,9 +1,10 @@
 import './style.css';
 import { darkness, drawFrame, palette, type Hit } from './draw';
+import { ATTRIBUTION, TileLayer } from './tiles';
 import { loadNetwork, type Network } from './network';
 import { clockText, Replay, WINDOWS, type HistoryResponse } from './replay';
 import { ShownTrain, splitProgress, type TrainsResponse } from './trains';
-import { View, type Pt } from './view';
+import { MAX_ZOOM, View, type Pt } from './view';
 
 const API = import.meta.env.VITE_API_URL ?? `${import.meta.env.BASE_URL}api/trains`;
 const HISTORY_API = API.replace(/trains$/, 'history');
@@ -19,6 +20,8 @@ const cardEl = document.querySelector<HTMLElement>('#card')!;
 const statusEl = document.querySelector<HTMLElement>('#status')!;
 const toggleBtns = [...document.querySelectorAll<HTMLButtonElement>('#toggle button')];
 const resetBtn = document.querySelector<HTMLButtonElement>('#reset')!;
+const locateBtn = document.querySelector<HTMLButtonElement>('#locate')!;
+const creditEl = document.querySelector<HTMLElement>('#credit')!;
 
 let net: Network;
 let view: View;
@@ -29,7 +32,14 @@ let lastData = 0;
 let selected: string | null = null;
 let following = false;
 let hits: Hit[] = [];
-let target = 0; // morph target: 0 map, 1 diagram
+let satellite: TileLayer | null = null;
+const tiles = new TileLayer();
+/** Only this line is shown; null shows all. */
+let focus: string | null = null;
+let you: { lon: number; lat: number; accuracy: number } | null = null;
+let locateWatch: number | null = null;
+let centerOnYou = false;
+let dpr = 1;
 
 const replayBtn = document.querySelector<HTMLButtonElement>('#replay-open')!;
 const replayEl = document.querySelector<HTMLElement>('#replay')!;
@@ -69,7 +79,7 @@ async function poll() {
 }
 
 function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(innerWidth * dpr);
   canvas.height = Math.round(innerHeight * dpr);
   canvas.style.width = `${innerWidth}px`;
@@ -86,10 +96,71 @@ function resize() {
   view.resize(innerWidth, innerHeight, { t: top, r: 16, b: bottom, l: 16 });
 }
 
-function setMode(mode: 'map' | 'diagram') {
-  target = mode === 'diagram' ? 1 : 0;
+function setMode(mode: 'map' | 'satellite') {
+  satellite = mode === 'satellite' ? tiles : null;
   for (const b of toggleBtns) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+  creditEl.textContent = satellite ? ` · ${ATTRIBUTION}` : '';
   localStorage.setItem('mode', mode);
+}
+
+function setFocus(line: string | null) {
+  focus = line;
+  if (selected && focus && current().get(selected)?.data.line !== focus) {
+    selected = null;
+    following = false;
+  }
+  updateCounts();
+  updateCard();
+}
+
+function locate() {
+  if (locateWatch !== null) {
+    // Second tap: stop showing it.
+    navigator.geolocation.clearWatch(locateWatch);
+    locateWatch = null;
+    you = null;
+    locateBtn.setAttribute('aria-pressed', 'false');
+    return;
+  }
+  if (!('geolocation' in navigator)) {
+    showStatus('This browser can’t share its location.');
+    return;
+  }
+  locateBtn.setAttribute('aria-pressed', 'true');
+  centerOnYou = true;
+  locateWatch = navigator.geolocation.watchPosition(
+    (pos) => {
+      you = { lon: pos.coords.longitude, lat: pos.coords.latitude, accuracy: pos.coords.accuracy };
+      if (centerOnYou) {
+        centerOnYou = false;
+        const b = view.toBase([you.lon * (Math.PI / 180), -Math.log(Math.tan(Math.PI / 4 + (you.lat * Math.PI) / 360))]);
+        following = false;
+        view.zoom = view.targetZoom = Math.max(view.zoom, 6);
+        view.panX = 0;
+        view.panY = 0;
+        const c = view.cam(b);
+        view.panX = view.w / 2 - c[0];
+        view.panY = view.h / 2 - c[1];
+        view.clampPan();
+      }
+    },
+    (err) => {
+      if (locateWatch !== null) navigator.geolocation.clearWatch(locateWatch);
+      locateWatch = null;
+      you = null;
+      locateBtn.setAttribute('aria-pressed', 'false');
+      showStatus(err.code === err.PERMISSION_DENIED ? 'Location is turned off for this site.' : 'Couldn’t find where you are.');
+    },
+    { enableHighAccuracy: true, maximumAge: 10_000 },
+  );
+}
+
+let statusTimer = 0;
+function showStatus(text: string) {
+  statusEl.textContent = text;
+  statusEl.hidden = false;
+  clearTimeout(statusTimer);
+  statusTimer = window.setTimeout(() => (statusEl.hidden = true), 4000);
 }
 
 function formatIn(seconds: number): string {
@@ -133,15 +204,22 @@ function updateCounts() {
   }
   if (replay && !replay.recorded) countEl.textContent = 'Nothing recorded at this time';
   else countEl.textContent = total === 0 ? replay ? 'No trains running' : 'No trains running right now' : total === 1 ? '1 train running' : `${total} trains running`;
-  legendEl.replaceChildren(
-    ...Object.entries(net.lines).map(([id, l]) => {
-      const el = document.createElement('span');
+  if (!legendEl.childElementCount) {
+    for (const [id, l] of Object.entries(net.lines)) {
+      const el = document.createElement('button');
       el.className = 'chip';
+      el.dataset.line = id;
       el.style.setProperty('--line', l.color);
-      el.textContent = `${l.name} ${counts[id] ?? 0}`;
-      return el;
-    }),
-  );
+      el.addEventListener('click', () => setFocus(focus === id ? null : id));
+      legendEl.append(el);
+    }
+  }
+  for (const el of legendEl.querySelectorAll<HTMLButtonElement>('.chip')) {
+    const id = el.dataset.line!;
+    el.textContent = `${net.lines[id].name} ${counts[id] ?? 0}`;
+    el.setAttribute('aria-pressed', String(focus === id));
+    el.classList.toggle('dim', focus !== null && focus !== id);
+  }
 }
 
 /** The trains and the moment on screen: live, or the replay's. */
@@ -214,8 +292,7 @@ function frame(ms: number) {
   last = ms;
   replay?.tick(dt);
   updateReplay();
-  const speed = dt / 0.9;
-  view.morph = target > view.morph ? Math.min(target, view.morph + speed) : Math.max(target, view.morph - speed);
+  view.step(dt);
   for (const [id, tr] of trains) {
     tr.step(now(), dt);
     if (tr.gone && tr.shown === null) trains.delete(id);
@@ -231,8 +308,8 @@ function frame(ms: number) {
   const pal = palette(forcedDark !== null ? Number(forcedDark) : darkness(clock()));
   document.documentElement.style.setProperty('--ink', pal.ink);
   document.body.classList.toggle('night', pal.night > 0.5);
-  hits = drawFrame(ctx, view, [...current().values()], pal, selected, ms / 1000);
-  resetBtn.hidden = view.zoom <= 1.01 && Math.abs(view.panX) < 1 && Math.abs(view.panY) < 1;
+  hits = drawFrame(ctx, view, { trains: [...current().values()], selected, focus, satellite, dpr, you }, pal, ms / 1000);
+  resetBtn.hidden = view.targetZoom <= 1.01 && Math.abs(view.panX) < 1 && Math.abs(view.panY) < 1;
   if ((countTick += dt) > 0.5) {
     countTick = 0;
     updateCounts();
@@ -249,6 +326,7 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, [e.clientX, e.clientY]);
   moved = 0;
+  view.settle();
   if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     pinchDist = Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -293,19 +371,23 @@ canvas.addEventListener('pointerup', up);
 canvas.addEventListener('pointercancel', up);
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  view.zoomAt([e.clientX, e.clientY], Math.exp(-e.deltaY * 0.0015));
+  // Mouse wheels send big steps (or lines); trackpad pinches send small ones with ctrlKey set.
+  const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+  const rate = e.ctrlKey ? 0.012 : 0.004;
+  view.zoomToward([e.clientX, e.clientY], Math.exp(-Math.max(-300, Math.min(300, dy)) * rate));
 }, { passive: false });
-canvas.addEventListener('dblclick', (e) => view.zoomAt([e.clientX, e.clientY], 2));
+canvas.addEventListener('dblclick', (e) => view.zoomToward([e.clientX, e.clientY], e.shiftKey ? 0.4 : 2.5));
 
-for (const b of toggleBtns) b.addEventListener('click', () => setMode(b.dataset.mode as 'map' | 'diagram'));
+for (const b of toggleBtns) b.addEventListener('click', () => setMode(b.dataset.mode as 'map' | 'satellite'));
 resetBtn.addEventListener('click', () => {
-  view.zoom = 1;
+  view.zoom = view.targetZoom = 1;
   view.panX = view.panY = 0;
   following = false;
 });
+locateBtn.addEventListener('click', locate);
 cardEl.querySelector('.follow')!.addEventListener('click', () => {
   following = !following;
-  if (following && view.zoom < 3) view.zoom = 3;
+  if (following && view.targetZoom < 12) view.zoomToward([view.w / 2, view.h / 2], Math.min(MAX_ZOOM, 12) / view.targetZoom);
   updateCard();
 });
 cardEl.querySelector('.close')!.addEventListener('click', () => pick(null));
@@ -322,9 +404,7 @@ scrubEl.addEventListener('input', () => {
 async function start() {
   net = await loadNetwork(`${import.meta.env.BASE_URL}data/network.json`);
   view = new View(net);
-  const mode = localStorage.getItem('mode') === 'diagram' ? 'diagram' : 'map';
-  setMode(mode);
-  view.morph = target;
+  setMode(localStorage.getItem('mode') === 'satellite' ? 'satellite' : 'map');
   resize();
   addEventListener('resize', resize);
   await poll();
