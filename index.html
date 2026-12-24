@@ -13,6 +13,7 @@
         <h1>Bay Trains</h1>
         <p id="count">Finding trains…</p>
       </div>
+      <button id="replay-open">Replay</button>
       <div id="toggle" role="group" aria-label="View">
         <button data-mode="map" aria-pressed="true">Map</button>
         <button data-mode="diagram" aria-pressed="false">Diagram</button>
@@ -24,6 +25,22 @@
       <div class="title"></div>
       <div class="where"></div>
       <div class="buttons"><button class="follow">Follow</button><button class="close" aria-label="Close">✕</button></div>
+    </div>
+    <div id="replay" role="group" aria-label="Replay" hidden>
+      <div class="row">
+        <div class="windows">
+          <button data-minutes="15" aria-pressed="true">15 min</button>
+          <button data-minutes="60" aria-pressed="false">1 hour</button>
+          <button data-minutes="1440" aria-pressed="false">24 hours</button>
+        </div>
+        <button class="close" aria-label="Back to live">Live</button>
+      </div>
+      <div class="row">
+        <button class="play" aria-label="Pause">❚❚</button>
+        <input type="range" step="1" aria-label="Time" />
+        <span class="clock"></span>
+      </div>
+      <div class="note" role="status"></div>
     </div>
     <div id="status" hidden></div>
     <footer>Train positions are estimates from BART’s real-time predictions. Not affiliated with BART. Map data © OpenStreetMap contributors.</footer>

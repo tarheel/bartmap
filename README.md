@@ -36,6 +36,12 @@ How a train is placed:
 
 The Oakland Airport connector isn't in BART's real-time feed, so those cars run from the timetable.
 
+## Replay
+
+The Replay button plays back the last 15 minutes, hour or 24 hours. BART publishes no history, so the proxy keeps its own (`server/bartmap/history.py`): each poll's predictions are folded into one stop list per trip, where the last prediction before a stop drops out of the feed stands as the time the train was there. A day is one gzipped file of roughly 100 KB. `GET /api/history?minutes=15|60|1440` serves it.
+
+The recording needs a Cloud Storage bucket and a Cloud Scheduler job that polls every minute, set up by `server/infra/history.sh`. Without them the proxy remembers only what it saw since it started, while someone was watching. For local work, set `HISTORY_DIR` to a folder.
+
 ## Known limits
 
 - Positions are estimates. A train held between stations creeps on, then waits near the next station until the predictions catch up.
@@ -49,10 +55,11 @@ The same setup as marblemoose: the page on GitHub Pages, the proxy on Cloud Run 
 1. In Cloud Shell: `bash server/infra/bootstrap.sh tarheel-apps <owner>/<repo>`.
 2. In the repo's Settings, Pages: source "GitHub Actions".
 3. In Settings, Secrets and variables, Actions, Variables: `DEPLOY_PROXY` = `1`.
+4. For the replay, in Cloud Shell: `bash server/infra/history.sh tarheel-apps`.
 
 The page finds the proxy at the address in `.env.production` (a repository variable `API_URL` overrides it).
 
-The proxy runs one instance at a time and scales to zero when nobody is watching; the first visit after a quiet spell waits a few seconds while it downloads the timetable.
+The proxy runs one instance at a time and scales to zero when nobody is watching; the first visit after a quiet spell waits a few seconds while it downloads the timetable. With the recording on, the timer keeps it awake.
 
 ## Data and credits
 

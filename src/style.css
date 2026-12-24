@@ -70,6 +70,38 @@ body:not(.night) #toggle button[aria-pressed='true'] { color: #fff; }
 body:not(.night) #card button { color: #fff; }
 #card button.close { padding: 8px 10px; }
 
+#replay-open, #replay {
+  background: var(--panel); color: var(--panel-ink); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+#replay-open {
+  font: inherit; font-weight: 600; font-size: 15px; border: 0; border-radius: 999px; padding: 13px 18px;
+  margin-left: auto; cursor: pointer;
+}
+body.replaying #replay-open { background: var(--panel-ink); color: var(--panel); }
+body.replaying:not(.night) #replay-open { color: #fff; }
+#replay {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: 72px; width: min(440px, calc(100% - 20px));
+  border-radius: 18px; padding: 10px 12px; display: grid; gap: 8px;
+}
+#replay[hidden] { display: none; }
+#replay .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#replay .windows { display: flex; }
+#replay button {
+  font: inherit; font-weight: 600; font-size: 14px; border: 0; border-radius: 999px; padding: 8px 12px;
+  background: transparent; color: var(--panel-ink); cursor: pointer;
+}
+#replay button:disabled { opacity: 0.4; cursor: default; }
+#replay .windows button[aria-pressed='true'], #replay .close, #replay .play { background: var(--panel-ink); color: var(--panel); }
+body:not(.night) #replay :is(.windows button[aria-pressed='true'], .close, .play) { color: #fff; }
+#replay .play { width: 40px; height: 36px; padding: 0; font-size: 12px; flex: none; }
+#replay input { flex: 1; min-width: 0; accent-color: var(--panel-ink); }
+#replay .clock { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 72px; text-align: right; white-space: nowrap; }
+#replay .note { font-size: 13px; opacity: 0.8; }
+#replay .note:empty { display: none; }
+/* The train card and the way back to the whole map move up out of the replay bar's way. */
+#card { bottom: var(--card-bottom, 72px); }
+
 #status {
   position: fixed; top: 84px; left: 50%; transform: translateX(-50%); background: #fff3c4; color: #4a3b00;
   padding: 8px 14px; border-radius: 12px; font-size: 14px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
