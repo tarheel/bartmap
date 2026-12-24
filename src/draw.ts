@@ -155,7 +155,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, st: FrameSt
   // Everything under the trains changes only when the view does, so it is drawn once into a
   // canvas of its own and copied each frame. Redrawing it all (imagery, fog blur, coastline,
   // lines, labels) 60 times a second kept the browser busy the whole time.
-  const key = [w, h, st.dpr, view.zoom, view.panX, view.panY, st.satellite?.version ?? -1, st.focus, pal.ink, Math.round(pal.night * 50)].join('|');
+  const key = [view.key, st.dpr, st.satellite?.version ?? -1, st.focus, pal.ink, Math.round(pal.night * 50)].join('|');
   if (key !== bgKey) {
     bgCanvas ??= document.createElement('canvas');
     const W = Math.round(w * st.dpr), H = Math.round(h * st.dpr);

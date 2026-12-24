@@ -120,6 +120,14 @@ export class View {
     return [(p[0] - this.panX - this.w / 2) / this.zoom + this.w / 2, (p[1] - this.panY - this.h / 2) / this.zoom + this.h / 2];
   }
 
+  /**
+   * Changes whenever a place on the map lands on a different screen point. Includes the fit
+   * (scale and origin), which resize can change through its padding alone.
+   */
+  get key(): string {
+    return [this.w, this.h, this.scale, this.ox, this.oy, this.zoom, this.panX, this.panY].join('|');
+  }
+
   station(code: string): Pt {
     return this.cam(this.stationBase[code]);
   }
