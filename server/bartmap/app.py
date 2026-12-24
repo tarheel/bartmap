@@ -18,11 +18,13 @@ import os
 import threading
 import time
 import urllib.request
+from datetime import date, datetime
+from pathlib import Path
 
 from google.transit import gtfs_realtime_pb2
 
 from .realtime import Tracker
-from .static_gtfs import STATIC_URL, StaticGtfs
+from .static_gtfs import PACIFIC, STATIC_URL, StaticGtfs, calendar_end
 
 log = logging.getLogger("bartmap")
 
@@ -53,8 +55,15 @@ class Service:
 
     def load_static(self):
         path = os.environ.get("GTFS_PATH")
-        data = open(path, "rb").read() if path else fetch(STATIC_URL, timeout=60)
-        static = StaticGtfs(data)
+        datas = []
+        try:
+            datas.append(open(path, "rb").read() if path else fetch(STATIC_URL, timeout=60))
+        except Exception:
+            log.exception("timetable download failed; using the copies in the image")
+        datas += saved_timetables()
+        if not datas:
+            raise RuntimeError("no timetable")
+        static = StaticGtfs(datas)
         old = self.tracker
         self.tracker = Tracker(static)
         if old:
@@ -91,6 +100,24 @@ class Service:
             self.cached = json.dumps(body, separators=(",", ":")).encode()
             self.cached_at = now
             return self.cached
+
+
+TIMETABLES = Path(__file__).parent / "timetables"
+
+
+def saved_timetables(today: date | None = None) -> list[bytes]:
+    """Timetables saved in the image (see .github/workflows/timetable.yml) that still run today or later.
+
+    BART's download switches to the next season a few weeks before that season starts; these copies
+    keep the current season's trips known until then.
+    """
+    today = today or datetime.now(PACIFIC).date()
+    out = []
+    for p in sorted(TIMETABLES.glob("*.zip")):
+        data = p.read_bytes()
+        if calendar_end(data) >= today.strftime("%Y%m%d"):
+            out.append(data)
+    return out
 
 
 service = Service()

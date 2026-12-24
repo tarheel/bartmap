@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds public/data/network.json, everything the page draws that doesn't move:
 
-- stations: name, latitude/longitude, and a hand-made place on the schematic diagram
+- stations: name, latitude/longitude, and which side of the dot its name goes
 - segments: track between two neighboring stations, cut out of BART's shapes.txt, with the lines
   that run on it
 - lines: colors and names
@@ -38,70 +38,61 @@ BBOX = (-122.75, 37.25, -121.55, 38.15)  # west, south, east, north
 LINE_ORDER = ["red", "orange", "yellow", "green", "blue", "grey"]
 LINE_NAMES = {"red": "Red", "orange": "Orange", "yellow": "Yellow", "green": "Green", "blue": "Blue", "grey": "Airport"}
 
-# The schematic diagram: (x, y, label side) per station, in grid units (y grows downward).
-# Label sides: r, l, t, b (right, left, top, bottom), the diagonals tr, tl, br, bl, and d: text slanted
-# up and to the right, for stations along a horizontal stretch.
-SCHEMATIC = {
-    # Peninsula and San Francisco
-    "MLBR": (0, 21.6, "l"),
-    "SFIA": (1.6, 20.4, "r"),
-    "SBRN": (0, 19.2, "l"),
-    "SSAN": (0, 18.0, "l"),
-    "COLM": (0, 16.8, "l"),
-    "DALY": (0, 15.6, "l"),
-    "BALB": (1.0, 14.6, "l"),
-    "GLEN": (2.0, 13.6, "l"),
-    "24TH": (3.0, 12.6, "l"),
-    "16TH": (4.0, 11.6, "l"),
-    "CIVC": (5.0, 10.6, "l"),
-    "POWL": (6.0, 9.6, "l"),
-    "MONT": (7.0, 8.6, "l"),
-    "EMBR": (8.0, 7.6, "tl"),
-    # Oakland
-    "WOAK": (11.0, 7.6, "b"),
-    "12TH": (12.4, 6.2, "r"),
-    "19TH": (12.4, 5.0, "r"),
-    "MCAR": (12.4, 3.8, "r"),
-    # Richmond branch
-    "ASHB": (11.4, 2.8, "l"),
-    "DBRK": (10.4, 1.8, "l"),
-    "NBRK": (9.4, 0.8, "l"),
-    "PLZA": (8.4, -0.2, "l"),
-    "DELN": (7.4, -1.2, "l"),
-    "RICH": (6.4, -2.2, "l"),
-    # Antioch branch
-    "ROCK": (13.4, 2.8, "r"),
-    "ORIN": (14.4, 1.8, "r"),
-    "LAFY": (15.4, 0.8, "r"),
-    "WCRK": (16.4, -0.2, "r"),
-    "PHIL": (17.4, -1.2, "r"),
-    "CONC": (18.4, -2.2, "r"),
-    "NCON": (19.4, -3.2, "r"),
-    "PITT": (20.4, -4.2, "d"),
-    "PCTR": (21.8, -4.2, "d"),
-    "ANTC": (23.2, -4.2, "d"),
-    # East Bay south
-    "LAKE": (12.4, 9.0, "r"),
-    "FTVL": (13.4, 10.0, "r"),
-    "COLS": (14.4, 11.0, "r"),
-    "OAKL": (13.0, 12.6, "l"),
-    "SANL": (15.4, 12.0, "r"),
-    "BAYF": (16.4, 13.0, "bl"),
-    # Dublin branch
-    "CAST": (17.9, 13.0, "d"),
-    "WDUB": (19.4, 13.0, "d"),
-    "DUBL": (20.9, 13.0, "d"),
-    # Berryessa branch
-    "HAYW": (17.4, 14.2, "l"),
-    "SHAY": (18.4, 15.2, "l"),
-    "UCTY": (19.4, 16.2, "l"),
-    "FRMT": (20.4, 17.2, "l"),
-    "WARM": (21.4, 18.2, "l"),
-    "MLPT": (22.4, 19.2, "l"),
-    "BERY": (23.4, 20.2, "l"),
+# Which side of its dot each station's name goes on the map: r, l, t, b or a diagonal (tr, tl, br, bl).
+LABEL_SIDE = {
+    "MLBR": "l",
+    "SFIA": "r",
+    "SBRN": "l",
+    "SSAN": "l",
+    "COLM": "l",
+    "DALY": "l",
+    "BALB": "l",
+    "GLEN": "l",
+    "24TH": "l",
+    "16TH": "l",
+    "CIVC": "l",
+    "POWL": "l",
+    "MONT": "l",
+    "EMBR": "tl",
+    "WOAK": "b",
+    "12TH": "r",
+    "19TH": "r",
+    "MCAR": "r",
+    "ASHB": "l",
+    "DBRK": "l",
+    "NBRK": "l",
+    "PLZA": "l",
+    "DELN": "l",
+    "RICH": "l",
+    "ROCK": "r",
+    "ORIN": "r",
+    "LAFY": "r",
+    "WCRK": "r",
+    "PHIL": "r",
+    "CONC": "r",
+    "NCON": "r",
+    "PITT": "b",
+    "PCTR": "t",
+    "ANTC": "r",
+    "LAKE": "r",
+    "FTVL": "r",
+    "COLS": "r",
+    "OAKL": "l",
+    "SANL": "r",
+    "BAYF": "bl",
+    "CAST": "t",
+    "WDUB": "b",
+    "DUBL": "r",
+    "HAYW": "l",
+    "SHAY": "l",
+    "UCTY": "l",
+    "FRMT": "l",
+    "WARM": "l",
+    "MLPT": "l",
+    "BERY": "l",
 }
 
-# Short names for the diagram, where BART's full names are long.
+# Short names for labels, where BART's full names are long.
 SHORT = {
     "12TH": "12th St",
     "19TH": "19th St",
@@ -291,21 +282,18 @@ def main():
     g = StaticGtfs(open(src, "rb").read() if src else fetch(STATIC_URL))
     segments = build_segments(g)
     used = {s for seg in segments.values() for s in (seg["a"], seg["b"])}
-    missing = used - SCHEMATIC.keys()
+    missing = used - LABEL_SIDE.keys()
     if missing:
-        sys.exit(f"stations missing from SCHEMATIC: {sorted(missing)}")
+        sys.exit(f"stations missing from LABEL_SIDE: {sorted(missing)}")
     stations = {}
     for code in sorted(used):
         st = g.stations[code]
-        x, y, side = SCHEMATIC[code]
         stations[code] = {
             "name": st.name,
             "short": SHORT.get(code, st.name),
             "lat": round(st.lat, 5),
             "lon": round(st.lon, 5),
-            "sx": x,
-            "sy": y,
-            "label": side,
+            "label": LABEL_SIDE[code],
         }
     colors = {}
     for r in g.routes.values():

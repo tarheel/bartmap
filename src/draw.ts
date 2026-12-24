@@ -1,16 +1,16 @@
-/** Draws one frame: water and land (map) or a dotted grid (diagram), the lines, stations, trains. */
+/** Draws one frame: the ground (drawn map or satellite), fog away from the lines, the lines, stations, trains, and you. */
 
 import { findSegment } from './network';
 import type { ShownTrain } from './trains';
 import { splitProgress } from './trains';
+import type { TileLayer } from './tiles';
 import { along, lerpPt, offsetLine, type Pt, type SegmentShape, type View } from './view';
 
 export interface Palette {
   water: string;
   land: string;
   coast: string;
-  paper: string;
-  grid: string;
+  fog: string;
   ink: string;
   halo: string;
   stationFill: string;
@@ -18,11 +18,11 @@ export interface Palette {
 }
 
 const DAY: Palette = {
-  water: '#a9d3ee', land: '#f6efdf', coast: '#d9cdb2', paper: '#f7f4ec', grid: '#e2dccd',
+  water: '#a9d3ee', land: '#f6efdf', coast: '#d9cdb2', fog: 'rgba(247,244,236,0.78)',
   ink: '#27314a', halo: 'rgba(255,255,255,0.85)', stationFill: '#ffffff', night: 0,
 };
 const NIGHT: Palette = {
-  water: '#0f2240', land: '#1d2b45', coast: '#2c3d5e', paper: '#16203a', grid: '#24314f',
+  water: '#0f2240', land: '#1d2b45', coast: '#2c3d5e', fog: 'rgba(14,20,38,0.8)',
   ink: '#e6ebf7', halo: 'rgba(16,24,44,0.85)', stationFill: '#e9eefb', night: 1,
 };
 
@@ -72,20 +72,84 @@ export interface Hit {
 
 const MAJOR = new Set(['SFIA', 'MLBR', 'DALY', 'EMBR', 'MCAR', 'RICH', 'ANTC', 'DUBL', 'BERY', 'BAYF', 'OAKL', 'WOAK', 'CIVC', 'WCRK', 'FRMT', 'DBRK']);
 
-export function drawFrame(ctx: CanvasRenderingContext2D, view: View, trains: ShownTrain[], pal: Palette, selected: string | null, nowS: number): Hit[] {
-  const { w, h } = view;
-  const m = view.m;
-  const net = view.net;
-  const zoomScale = Math.sqrt(view.zoom);
-  const lane = 3.4 * zoomScale; // width of one line
-  const gap = lane * 1.05;
+export interface FrameState {
+  trains: ShownTrain[];
+  selected: string | null;
+  /** Only this line is shown (others faint, their trains hidden); null shows all. */
+  focus: string | null;
+  satellite: TileLayer | null;
+  dpr: number;
+  /** The viewer's place, if they asked for it. */
+  you: { lon: number; lat: number; accuracy: number } | null;
+}
 
-  // Background: water and land fade into the diagram's paper.
-  ctx.fillStyle = mixColor(pal.water, pal.paper, m);
+let fogCanvas: HTMLCanvasElement | null = null;
+/** Safari before 18 has no canvas filters. */
+const CAN_BLUR: boolean = typeof CanvasRenderingContext2D !== 'undefined' && 'filter' in CanvasRenderingContext2D.prototype;
+const FOG_SCALE = 0.25; // the fog is drawn at a quarter of the size and stretched: it's all soft edges anyway
+
+/** Fog over everything except a soft-edged band a few kilometers either side of the track. */
+function drawFog(ctx: CanvasRenderingContext2D, view: View, shapes: { pts: Pt[] }[], color: string) {
+  const k = FOG_SCALE;
+  const W = Math.ceil(view.w * k), H = Math.ceil(view.h * k);
+  fogCanvas ??= document.createElement('canvas');
+  if (fogCanvas.width !== W || fogCanvas.height !== H) {
+    fogCanvas.width = W;
+    fogCanvas.height = H;
+  }
+  const f = fogCanvas.getContext('2d')!;
+  f.setTransform(1, 0, 0, 1, 0, 0);
+  f.globalCompositeOperation = 'source-over';
+  if (CAN_BLUR) f.filter = 'none';
+  f.clearRect(0, 0, W, H);
+  f.fillStyle = color;
+  f.fillRect(0, 0, W, H);
+  f.setTransform(k, 0, 0, k, 0, 0);
+  f.globalCompositeOperation = 'destination-out';
+  f.lineCap = 'round';
+  f.lineJoin = 'round';
+  f.beginPath();
+  for (const { pts } of shapes) pts.forEach(([x, y], i) => (i ? f.lineTo(x, y) : f.moveTo(x, y)));
+  const r = Math.max(40, 3000 * view.pxPerMeter);
+  if (CAN_BLUR) {
+    // One stroke, blurred: a smooth edge.
+    f.filter = `blur(${Math.round(r * 0.45 * k)}px)`;
+    f.lineWidth = 2 * r;
+    f.stroke();
+    f.filter = 'none';
+  } else {
+    // No canvas filters (older Safari): many faint strokes, widest first.
+    for (let i = 0; i < 10; i++) {
+      f.globalAlpha = 0.18;
+      f.lineWidth = 2 * r * (1.9 - i * 0.1);
+      f.stroke();
+    }
+    f.globalAlpha = 1;
+    f.lineWidth = 2 * r * 0.8;
+    f.stroke();
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(fogCanvas, 0, 0, view.w, view.h);
+}
+
+export function drawFrame(ctx: CanvasRenderingContext2D, view: View, st: FrameState, pal: Palette, nowS: number): Hit[] {
+  const { w, h } = view;
+  const net = view.net;
+  const grow = Math.min(Math.sqrt(view.zoom), 4);
+  const lane = 3.4 * grow; // width of one line
+  const gap = lane * 1.05;
+  const shown = (line: string) => st.focus === null || st.focus === line;
+
+  // Ground.
+  ctx.fillStyle = pal.water;
   ctx.fillRect(0, 0, w, h);
-  if (m < 1) {
-    ctx.save();
-    ctx.globalAlpha = 1 - m;
+  if (st.satellite) {
+    st.satellite.draw(ctx, view, st.dpr);
+    if (pal.night > 0) {
+      ctx.fillStyle = `rgba(8,14,32,${0.45 * pal.night})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+  } else {
     ctx.beginPath();
     for (const poly of view.land) {
       for (const ring of poly) {
@@ -101,22 +165,13 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, trains: Sho
     ctx.strokeStyle = pal.coast;
     ctx.lineWidth = 1.5;
     ctx.stroke();
-    ctx.restore();
-  }
-  if (m > 0) {
-    ctx.save();
-    ctx.globalAlpha = m;
-    ctx.fillStyle = pal.grid;
-    const step = 28 * view.zoom;
-    const ox = ((view.panX % step) + step) % step;
-    const oy = ((view.panY % step) + step) % step;
-    for (let x = ox; x < w; x += step) for (let y = oy; y < h; y += step) ctx.fillRect(x - 1, y - 1, 2, 2);
-    ctx.restore();
   }
 
-  // Lines: each segment carries its lines side by side.
   const shapes = new Map<string, { s: SegmentShape; pts: Pt[] }>();
   for (const s of view.segments) shapes.set(s.key, { s, pts: view.segmentPoints(s) });
+  drawFog(ctx, view, [...shapes.values()], st.satellite ? `rgba(10,14,24,${0.55 + 0.2 * pal.night})` : pal.fog);
+
+  // Lines: each segment carries its lines side by side.
   const laneOffset = (s: SegmentShape, line: string) => {
     const n = s.seg.lines.length;
     const i = s.seg.lines.indexOf(line);
@@ -124,93 +179,93 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, trains: Sho
   };
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  // A soft casing under all the lines.
   for (const { s, pts } of shapes.values()) {
     ctx.beginPath();
     pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
     ctx.strokeStyle = pal.halo;
     ctx.lineWidth = s.seg.lines.length * gap + lane * 0.9;
+    ctx.globalAlpha = st.focus && !s.seg.lines.includes(st.focus) ? 0.35 : 1;
     ctx.stroke();
   }
-  for (const { s, pts } of shapes.values()) {
-    for (const line of s.seg.lines) {
-      const off = offsetLine(pts, laneOffset(s, line));
-      ctx.beginPath();
-      off.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.strokeStyle = net.lines[line]?.color ?? '#888';
-      ctx.lineWidth = lane;
-      ctx.stroke();
+  // Faded lines first, so the chosen one is drawn over them.
+  for (const pass of [false, true]) {
+    for (const { s, pts } of shapes.values()) {
+      for (const line of s.seg.lines) {
+        if (shown(line) !== pass) continue;
+        const off = offsetLine(pts, laneOffset(s, line));
+        ctx.beginPath();
+        off.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.strokeStyle = net.lines[line]?.color ?? '#888';
+        ctx.globalAlpha = pass ? 1 : 0.18;
+        ctx.lineWidth = lane;
+        ctx.stroke();
+      }
     }
   }
+  ctx.globalAlpha = 1;
 
   // Stations.
   const lanesAt: Record<string, number> = {};
+  const linesAt: Record<string, Set<string>> = {};
   for (const s of view.segments) {
-    for (const c of [s.seg.a, s.seg.b]) lanesAt[c] = Math.max(lanesAt[c] ?? 0, s.seg.lines.length);
+    for (const c of [s.seg.a, s.seg.b]) {
+      lanesAt[c] = Math.max(lanesAt[c] ?? 0, s.seg.lines.length);
+      for (const l of s.seg.lines) (linesAt[c] ??= new Set()).add(l);
+    }
   }
+  const onFocus = (code: string) => st.focus === null || (linesAt[code]?.has(st.focus) ?? false);
   for (const code of Object.keys(net.stations)) {
     const [x, y] = view.station(code);
+    if (x < -50 || y < -50 || x > w + 50 || y > h + 50) continue;
     const big = Math.max(lane * 1.1, ((lanesAt[code] ?? 1) * gap) / 2 + lane * 0.35);
-    const r = big * (0.62 + 0.38 * m);
+    const r = big * 0.62;
+    ctx.globalAlpha = onFocus(code) ? 1 : 0.35;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fillStyle = pal.stationFill;
     ctx.fill();
-    ctx.lineWidth = Math.max(1.5, lane * 0.5);
+    ctx.lineWidth = Math.max(1.5, lane * 0.45);
     ctx.strokeStyle = pal.ink;
     ctx.stroke();
   }
+  ctx.globalAlpha = 1;
 
-  // Labels: every station on the diagram; on the map only the big ones until zoomed in.
-  ctx.font = `600 ${Math.round(11 + 1.5 * Math.min(3, zoomScale - 1))}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  // Labels: the big stations always, the rest once zoomed in; one that would overlap another is left out.
+  ctx.font = `600 ${Math.round(11 + 1.5 * Math.min(3, grow - 1))}px system-ui, -apple-system, "Segoe UI", sans-serif`;
   ctx.textBaseline = 'middle';
-  // Big stations first; on the map a label that would overlap one already drawn is left out.
   const placed: [number, number, number, number][] = [];
-  const labelOrder = Object.entries(net.stations).sort(([a], [b]) => Number(MAJOR.has(b)) - Number(MAJOR.has(a)));
-  for (const [code, st] of labelOrder) {
-    const alpha = MAJOR.has(code) || view.zoom > 2.2 ? 1 : m;
-    if (alpha <= 0.02) continue;
+  const order = Object.entries(net.stations).sort(([a], [b]) => Number(MAJOR.has(b)) - Number(MAJOR.has(a)));
+  for (const [code, stn] of order) {
+    if (!(MAJOR.has(code) || view.zoom > 2.2) || !onFocus(code)) continue;
     const [x, y] = view.station(code);
+    if (x < -200 || y < -50 || x > w + 200 || y > h + 50) continue;
     const r = ((lanesAt[code] ?? 1) * gap) / 2 + 7;
-    const side = st.label;
-    ctx.globalAlpha = alpha;
-    ctx.lineWidth = 3.5;
-    ctx.strokeStyle = pal.halo;
-    ctx.fillStyle = pal.ink;
-    if (side === 'd') {
-      ctx.save();
-      ctx.translate(x + r * 0.45, y - r * 0.45);
-      ctx.rotate(-0.6);
-      ctx.textAlign = 'left';
-      ctx.strokeText(st.short, 0, 0);
-      ctx.fillText(st.short, 0, 0);
-      ctx.restore();
-      continue;
-    }
+    const side = stn.label;
     const dx = side.includes('r') ? 1 : side.includes('l') ? -1 : 0;
     const dy = side.includes('t') ? -1 : side.includes('b') ? 1 : 0;
     const k = dx && dy ? 0.75 : 1;
     ctx.textAlign = dx > 0 ? 'left' : dx < 0 ? 'right' : 'center';
     const lx = x + dx * r * k;
     const ly = y + dy * (r + 3) * k;
-    const tw = ctx.measureText(st.short).width;
-    const th = 14;
+    const tw = ctx.measureText(stn.short).width;
     const left = dx > 0 ? lx : dx < 0 ? lx - tw : lx - tw / 2;
-    const box: [number, number, number, number] = [left, ly - th / 2, left + tw, ly + th / 2];
-    if (m < 0.5 && placed.some((q) => box[0] < q[2] && box[2] > q[0] && box[1] < q[3] && box[3] > q[1])) continue;
+    const box: [number, number, number, number] = [left, ly - 7, left + tw, ly + 7];
+    if (placed.some((q) => box[0] < q[2] && box[2] > q[0] && box[1] < q[3] && box[3] > q[1])) continue;
     placed.push(box);
-    ctx.strokeText(st.short, lx, ly);
-    ctx.fillText(st.short, lx, ly);
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = pal.halo;
+    ctx.strokeText(stn.short, lx, ly);
+    ctx.fillStyle = pal.ink;
+    ctx.fillText(stn.short, lx, ly);
   }
-  ctx.globalAlpha = 1;
 
-  // Trains.
+  // Trains: at least a few line-widths long, and their real length (about 150 m) once zoomed in far.
   const hits: Hit[] = [];
-  const carLen = lane * 4.6;
+  const carLen = Math.max(lane * 4.6, 150 * view.pxPerMeter);
   const carW = lane * 2.1;
-  const order = [...trains].sort((a, b) => Number(a.data.id === selected) - Number(b.data.id === selected));
-  for (const t of order) {
-    if (t.shown === null || t.alpha <= 0) continue;
+  const order2 = [...st.trains].sort((a, b) => Number(a.data.id === st.selected) - Number(b.data.id === st.selected));
+  for (const t of order2) {
+    if (t.shown === null || t.alpha <= 0 || !shown(t.data.line)) continue;
     const stops = t.data.stops;
     const { i, frac } = splitProgress(t.shown, stops.length);
     let p: Pt;
@@ -247,8 +302,36 @@ export function drawFrame(ctx: CanvasRenderingContext2D, view: View, trains: Sho
     // Trains keep to the right of their line, so ones going opposite ways pass side by side.
     const side = lane * 0.55;
     p = [p[0] - dir[1] * side, p[1] + dir[0] * side];
-    drawTrain(ctx, p, dir, carLen, carW, net.lines[t.data.line]?.color ?? '#888', pal, t.alpha, t.data.id === selected, moving, nowS);
+    if (p[0] < -carLen || p[1] < -carLen || p[0] > w + carLen || p[1] > h + carLen) continue;
+    drawTrain(ctx, p, dir, carLen, carW, net.lines[t.data.line]?.color ?? '#888', pal, t.alpha, t.data.id === st.selected, moving, nowS);
     hits.push({ train: t, p });
+  }
+
+  // You are here.
+  if (st.you) {
+    const c = view.cam(view.toBase([st.you.lon * (Math.PI / 180), -Math.log(Math.tan(Math.PI / 4 + (st.you.lat * Math.PI) / 360))]));
+    const acc = st.you.accuracy * view.pxPerMeter;
+    if (acc > 12) {
+      ctx.beginPath();
+      ctx.arc(c[0], c[1], acc, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(40,120,255,0.12)';
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(40,120,255,0.4)';
+      ctx.stroke();
+    }
+    const pulse = 0.5 + 0.5 * Math.sin(nowS * 3);
+    ctx.beginPath();
+    ctx.arc(c[0], c[1], 9 + 5 * pulse, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(40,120,255,${0.25 * (1 - pulse) + 0.1})`;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(c[0], c[1], 7, 0, Math.PI * 2);
+    ctx.fillStyle = '#2878ff';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
   }
   return hits;
 }
@@ -297,7 +380,7 @@ function drawTrain(ctx: CanvasRenderingContext2D, p: Pt, dir: Pt, len: number, w
   ctx.stroke();
   // Windows.
   ctx.fillStyle = pal.night > 0.5 ? 'rgba(255,240,180,0.95)' : 'rgba(255,255,255,0.9)';
-  const n = 3;
+  const n = Math.max(3, Math.round(len / (wid * 1.4)));
   for (let k = 0; k < n; k++) {
     const x = -hl + r * 0.9 + (k * (len - r * 2.6)) / n;
     ctx.fillRect(x, -hw * 0.38, (len - r * 2.6) / n - wid * 0.18, hw * 0.76);

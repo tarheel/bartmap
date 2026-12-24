@@ -102,7 +102,7 @@ class Tracker:
             line = self.guess_line([s[0] for s in stops])
             dest = stops[-1][0]
             after = stops[1][0] if len(stops) > 1 else None
-            options = self.graph().get(first, set()) - {after}
+            options = self.graph().get(first, set()) - {s[0] for s in stops} - {after}
             remembered = [c for c in options if c in memory]
             if remembered:
                 prev = (remembered[0], *memory[remembered[0]])
