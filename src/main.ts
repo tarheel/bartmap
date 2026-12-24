@@ -294,7 +294,21 @@ function updateReplay() {
 
 let last = performance.now();
 let countTick = 0;
+/**
+ * Frames a second while nothing is being touched. Trains move slowly on screen, so a calm map
+ * needs few frames; dragging, pinching, zooming and following a train run at the screen's own rate.
+ */
+const CALM_FPS = 15;
+const REPLAY_FPS = 30; // a replay plays time fast, so its trains move further each frame
+
 function frame(ms: number) {
+  const busy = pointers.size > 0 || view.targetZoom !== view.zoom || following;
+  const fps = busy ? Infinity : replay?.playing ? REPLAY_FPS : CALM_FPS;
+  // Skip this screen refresh if the last drawing is recent enough (with a little slack for timing jitter).
+  if (ms - last < 1000 / fps - 4) {
+    requestAnimationFrame(frame);
+    return;
+  }
   const dt = Math.min(0.25, (ms - last) / 1000);
   last = ms;
   replay?.tick(dt);
