@@ -7,10 +7,8 @@ export interface Station {
   short: string;
   lat: number;
   lon: number;
-  /** Place on the schematic diagram, in grid units. */
-  sx: number;
-  sy: number;
-  label: 'r' | 'l' | 't' | 'b' | 'tr' | 'tl' | 'br' | 'bl' | 'd';
+  /** Which side of the dot the name goes. */
+  label: 'r' | 'l' | 't' | 'b' | 'tr' | 'tl' | 'br' | 'bl';
 }
 
 export interface Segment {

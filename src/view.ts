@@ -1,69 +1,31 @@
 /**
- * Turns stations, track and trains into screen points for the two views, and for every moment
- * between them: the map (Web Mercator) and the diagram (schematic grid) are each fitted to the
- * window, and a morph value from 0 (map) to 1 (diagram) blends the two point by point.
+ * Turns longitude and latitude into screen points: Web Mercator, fitted to the window, then the
+ * camera's zoom and pan. Zoom changes glide toward a target, so a mouse wheel, a trackpad pinch or a
+ * double click all feel smooth.
  */
 
 import type { Network, Segment } from './network';
 
 export type Pt = [number, number];
 
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-export const lerpPt = (a: Pt, b: Pt, t: number): Pt => [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
+export const lerpPt = (a: Pt, b: Pt, t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 
-function mercator(lon: number, lat: number): Pt {
+/** Web Mercator in radians: x from -π to π, y from -π (north) to π (south). */
+export function mercator(lon: number, lat: number): Pt {
   const r = Math.PI / 180;
   return [lon * r, -Math.log(Math.tan(Math.PI / 4 + (lat * r) / 2))];
 }
 
-/** Evenly spaced (by length) points along a polyline. */
-function resample(pts: Pt[], n: number): Pt[] {
-  const cum = [0];
-  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-  const total = cum[cum.length - 1] || 1;
-  const out: Pt[] = [];
-  let j = 0;
-  for (let k = 0; k < n; k++) {
-    const d = (k / (n - 1)) * total;
-    while (j < pts.length - 2 && cum[j + 1] < d) j++;
-    const span = cum[j + 1] - cum[j] || 1;
-    out.push(lerpPt(pts[j], pts[j + 1], Math.min(1, (d - cum[j]) / span)));
-  }
-  return out;
-}
-
-class Fit {
-  scale = 1;
-  ox = 0;
-  oy = 0;
-  constructor(bounds: [number, number, number, number], w: number, h: number, pad: { t: number; r: number; b: number; l: number }) {
-    const [x0, y0, x1, y1] = bounds;
-    const aw = w - pad.l - pad.r;
-    const ah = h - pad.t - pad.b;
-    this.scale = Math.min(aw / (x1 - x0), ah / (y1 - y0));
-    this.ox = pad.l + (aw - (x1 - x0) * this.scale) / 2 - x0 * this.scale;
-    this.oy = pad.t + (ah - (y1 - y0) * this.scale) / 2 - y0 * this.scale;
-  }
-  apply(p: Pt): Pt {
-    return [p[0] * this.scale + this.ox, p[1] * this.scale + this.oy];
-  }
-}
-
-function boundsOf(pts: Pt[]): [number, number, number, number] {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const [x, y] of pts) {
-    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
-  }
-  return [x0, y0, x1, y1];
-}
+export const MIN_ZOOM = 1;
+export const MAX_ZOOM = 90;
 
 export interface SegmentShape {
   key: string;
   seg: Segment;
-  /** True when lanes and offsets run b to a (track is oriented away from the middle of the network). */
+  /** True when lanes run b to a (track is oriented away from the middle of the network). */
   flip: boolean;
-  geo: Pt[];
-  schem: Pt[];
+  /** Base (unzoomed) points, a to b. */
+  base: Pt[];
 }
 
 /** Orients every segment away from West Oakland, so a line keeps its side of a shared track along a branch. */
@@ -94,18 +56,20 @@ export class View {
   net: Network;
   w = 1;
   h = 1;
-  /** 0 = map, 1 = diagram. */
-  morph = 0;
   zoom = 1;
   panX = 0;
   panY = 0;
+  /** Where zoom is gliding to, and the screen point that stays put meanwhile. */
+  targetZoom = 1;
+  zoomAnchor: Pt = [0, 0];
+  /** Base pixels per mercator radian (before zoom). */
+  scale = 1;
+  private ox = 0;
+  private oy = 0;
   segments: SegmentShape[] = [];
-  stationGeo: Record<string, Pt> = {};
-  stationSchem: Record<string, Pt> = {};
+  stationBase: Record<string, Pt> = {};
   land: Pt[][][] = [];
   private flips: Record<string, boolean>;
-  private geoFit!: Fit;
-  private schemFit!: Fit;
 
   constructor(net: Network) {
     this.net = net;
@@ -116,36 +80,37 @@ export class View {
     this.w = w;
     this.h = h;
     const net = this.net;
-    const st = Object.values(net.stations);
-    const geoPts = st.map((s) => mercator(s.lon, s.lat));
-    const [gx0, gy0, gx1, gy1] = boundsOf(geoPts);
-    const gp = 0.06 * Math.max(gx1 - gx0, gy1 - gy0);
-    this.geoFit = new Fit([gx0 - gp, gy0 - gp, gx1 + gp, gy1 + gp], w, h, pad);
-    const [sx0, sy0, sx1, sy1] = boundsOf(st.map((s) => [s.sx, s.sy] as Pt));
-    // Room for labels on either side of the diagram.
-    this.schemFit = new Fit([sx0 - 4.5, sy0 - 1.2, sx1 + 4.5, sy1 + 1.2], w, h, pad);
+    const pts = Object.values(net.stations).map((s) => mercator(s.lon, s.lat));
+    const x0 = Math.min(...pts.map((p) => p[0])), x1 = Math.max(...pts.map((p) => p[0]));
+    const y0 = Math.min(...pts.map((p) => p[1])), y1 = Math.max(...pts.map((p) => p[1]));
+    const m = 0.04 * Math.max(x1 - x0, y1 - y0);
+    const aw = w - pad.l - pad.r, ah = h - pad.t - pad.b;
+    this.scale = Math.min(aw / (x1 - x0 + 2 * m), ah / (y1 - y0 + 2 * m));
+    this.ox = pad.l + (aw - (x1 - x0) * this.scale) / 2 - x0 * this.scale;
+    this.oy = pad.t + (ah - (y1 - y0) * this.scale) / 2 - y0 * this.scale;
 
-    for (const [code, s] of Object.entries(net.stations)) {
-      this.stationGeo[code] = this.geoFit.apply(mercator(s.lon, s.lat));
-      this.stationSchem[code] = this.schemFit.apply([s.sx, s.sy]);
-    }
-    this.segments = Object.entries(net.segments).map(([key, seg]) => {
-      const geo = seg.geo.map(([lon, lat]) => this.geoFit.apply(mercator(lon, lat)));
-      const n = Math.min(96, Math.max(12, geo.length * 2));
-      const a = this.stationSchem[seg.a];
-      const b = this.stationSchem[seg.b];
-      return { key, seg, flip: this.flips[key] ?? false, geo: resample(geo, n), schem: resample([a, b], n) };
-    });
-    this.land = net.land.map((poly) => poly.map((ring) => ring.map(([lon, lat]) => this.geoFit.apply(mercator(lon, lat)))));
+    const base = (lon: number, lat: number) => this.toBase(mercator(lon, lat));
+    for (const [code, s] of Object.entries(net.stations)) this.stationBase[code] = base(s.lon, s.lat);
+    this.segments = Object.entries(net.segments).map(([key, seg]) => ({
+      key,
+      seg,
+      flip: this.flips[key] ?? false,
+      base: seg.geo.map(([lon, lat]) => base(lon, lat)),
+    }));
+    this.land = net.land.map((poly) => poly.map((ring) => ring.map(([lon, lat]) => base(lon, lat))));
   }
 
-  /** Smoothed morph, for drawing. */
-  get m(): number {
-    const t = this.morph;
-    return t * t * (3 - 2 * t);
+  toBase(m: Pt): Pt {
+    return [m[0] * this.scale + this.ox, m[1] * this.scale + this.oy];
   }
 
-  /** Base (unzoomed) point for the current morph to screen. */
+  /** Screen point to mercator radians. */
+  toMercator(screen: Pt): Pt {
+    const b = this.uncam(screen);
+    return [(b[0] - this.ox) / this.scale, (b[1] - this.oy) / this.scale];
+  }
+
+  /** Base point to screen. */
   cam(p: Pt): Pt {
     return [(p[0] - this.w / 2) * this.zoom + this.w / 2 + this.panX, (p[1] - this.h / 2) * this.zoom + this.h / 2 + this.panY];
   }
@@ -156,22 +121,47 @@ export class View {
   }
 
   station(code: string): Pt {
-    return this.cam(lerpPt(this.stationGeo[code], this.stationSchem[code], this.m));
+    return this.cam(this.stationBase[code]);
   }
 
-  /** The segment's points on screen, oriented a to b. */
   segmentPoints(s: SegmentShape): Pt[] {
-    const m = this.m;
-    return s.geo.map((g, i) => this.cam(lerpPt(g, s.schem[i], m)));
+    return s.base.map((p) => this.cam(p));
   }
 
+  /** Screen pixels per meter at the middle of the network. */
+  get pxPerMeter(): number {
+    return (this.scale * this.zoom) / (6_378_137 * Math.cos((37.8 * Math.PI) / 180));
+  }
+
+  /** Zoom right away by `factor` about a screen point. */
   zoomAt(screen: Pt, factor: number) {
     const before = this.uncam(screen);
-    this.zoom = Math.min(14, Math.max(1, this.zoom * factor));
+    this.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, this.zoom * factor));
     const after = this.cam(before);
     this.panX += screen[0] - after[0];
     this.panY += screen[1] - after[1];
     this.clampPan();
+  }
+
+  /** Glide toward `factor` times the current target, about a screen point. */
+  zoomToward(screen: Pt, factor: number) {
+    this.targetZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, this.targetZoom * factor));
+    this.zoomAnchor = screen;
+  }
+
+  /** One frame of the zoom glide. */
+  step(dt: number) {
+    if (Math.abs(this.targetZoom / this.zoom - 1) < 1e-3) {
+      if (this.zoom !== this.targetZoom) this.zoomAt(this.zoomAnchor, this.targetZoom / this.zoom);
+      return;
+    }
+    const k = 1 - Math.exp(-dt / 0.09);
+    this.zoomAt(this.zoomAnchor, Math.pow(this.targetZoom / this.zoom, k));
+  }
+
+  /** Stop any glide where it is (for pinches and drags, which zoom directly). */
+  settle() {
+    this.targetZoom = this.zoom;
   }
 
   clampPan() {
@@ -182,16 +172,21 @@ export class View {
   }
 }
 
-/** Point and direction at a share `f` (0..1) of the way along an evenly resampled polyline. */
+/** Point and direction at a share `f` (0..1) of the way along a polyline, by length. */
 export function along(pts: Pt[], f: number): { p: Pt; dir: Pt } {
-  const x = Math.min(1, Math.max(0, f)) * (pts.length - 1);
-  const i = Math.min(pts.length - 2, Math.floor(x));
-  const a = pts[i];
-  const b = pts[i + 1];
-  const dx = b[0] - a[0];
-  const dy = b[1] - a[1];
-  const L = Math.hypot(dx, dy) || 1;
-  return { p: lerpPt(a, b, x - i), dir: [dx / L, dy / L] };
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  let d = Math.min(1, Math.max(0, f)) * total;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (d <= L || i === pts.length - 1) {
+      const t = L ? Math.min(1, d / L) : 0;
+      return { p: lerpPt(a, b, t), dir: L ? [(b[0] - a[0]) / L, (b[1] - a[1]) / L] : [1, 0] };
+    }
+    d -= L;
+  }
+  return { p: pts[0], dir: [1, 0] };
 }
 
 /** A polyline shifted sideways by `d` (positive = left of its direction, in screen terms). */
