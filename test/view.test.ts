@@ -44,3 +44,15 @@ describe('View zoom', () => {
     expect(v.targetZoom).toBe(1);
   });
 });
+
+describe('View key', () => {
+  it('changes when only the padding does (the replay bar opening), so the still map is redrawn', () => {
+    const v = new View(net);
+    v.resize(800, 600, { t: 70, r: 60, b: 24, l: 64 });
+    const before = v.key;
+    v.resize(800, 600, { t: 70, r: 60, b: 180, l: 64 });
+    expect(v.key).not.toBe(before);
+    v.resize(800, 600, { t: 70, r: 60, b: 24, l: 64 });
+    expect(v.key).toBe(before);
+  });
+});
