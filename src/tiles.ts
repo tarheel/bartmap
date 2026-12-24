@@ -22,6 +22,8 @@ interface Tile {
 export class TileLayer {
   private cache = new Map<string, Tile>();
   private frame = 0;
+  /** Goes up each time a tile arrives, so a drawing made before it can tell it is out of date. */
+  version = 0;
   /** Called when a tile finishes loading (to draw again). */
   onLoad: () => void = () => {};
 
@@ -35,6 +37,7 @@ export class TileLayer {
       const tile = t;
       img.onload = () => {
         tile.ok = true;
+        this.version++;
         this.onLoad();
       };
       img.onerror = () => {
