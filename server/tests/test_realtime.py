@@ -127,3 +127,21 @@ def test_unknown_trip_never_takes_a_later_stop_as_previous():
     # Gamma then Beta: Gamma's other neighbor is Delta, not Beta (which is still ahead).
     trains = tr.trains(feed("X8", [("C-1", now + 60, now + 90), ("B-1", now + 500, now + 500)]), now)
     assert trains[0]["stops"][0][0] == "DDD"
+
+
+def test_unknown_trip_keeps_its_line_when_only_shared_stations_are_left():
+    # Three yellow trips Gamma to Delta and one blue Alpha to Delta: Gamma and Delta alone look yellow.
+    src = zipfile.ZipFile(io.BytesIO(make_zip()))
+    files = {n: src.read(n).decode() for n in src.namelist()}
+    files["routes.txt"] = ROUTES + "2,Blue-S,Alpha to Delta,1,0099CC\n"
+    files["trips.txt"] = TRIPS.replace("1,WK,T1", "2,WK,T1") + "".join(f"1,WK,Y{i},Delta,S1\n" for i in range(3))
+    files["stop_times.txt"] = STOP_TIMES + "".join(f"Y{i},09:00:00,09:00:00,C-1,0\nY{i},09:10:00,09:10:00,D-1,1\n" for i in range(3))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+    tr = Tracker(StaticGtfs(buf.getvalue()))
+    now = 1_000_000
+    ahead = [("B-1", now + 60, now + 90), ("C-1", now + 300, now + 330), ("D-1", now + 900, now + 900)]
+    assert tr.trains(feed("X9", ahead), now)[0]["line"] == "blue"
+    assert tr.trains(feed("X9", ahead[1:]), now + 120)[0]["line"] == "blue"

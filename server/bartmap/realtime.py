@@ -99,7 +99,8 @@ class Tracker:
                     source = "timetable"
             dest = trip.stops[-1][0]
         else:
-            line = self.guess_line([s[0] for s in stops])
+            # Every station it has listed, not just those still ahead: several lines share the last ones.
+            line = self.guess_line(list(memory)) or self.guess_line([s[0] for s in stops])
             dest = stops[-1][0]
             after = stops[1][0] if len(stops) > 1 else None
             options = self.graph().get(first, set()) - {s[0] for s in stops} - {after}
